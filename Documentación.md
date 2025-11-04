@@ -83,7 +83,11 @@ En MQTT, QoS 0/1 y mensajes retenidos pueden causar pérdidas o datos obsoletos 
 
 ## Diseño del sistema IoT
 ### Diseño preliminar del dispositivo IoT
-Durante la fase previa del challenge se creó un dispositivo IoT con el objetivo de captar diferentes variables del ambiente como la humedad del suelo, la lluvia, la inclinación del suelo y las vibraciones mediante sensores como el Raindrop Detector [4], MPU6050 (acelerómetro) [5] , FC-28 (humedad del suelo) [6] y el SW-420 (vibración) [7]. En contraste con la fase anterior, ahora la medida de las variables se hacen en ISR (Interrupt service routine) para mejorar el rendimiento del programa y asegurando que las mediciones se tomen en tiempo real, es decir, cuando un pin detecte input toma la medida imediatamente a través de un ISR [10]. A partir de los datos captados mediante los sensores se implementó una lógica de fusión que compara y combina las variables para determinar el nivel de alerta que se va a emitir. Todas las alertas de esta primera fase eran "in situ", es decir, en el lugar de la medida. En este caso se implementaron alertas de color mediante luces LED (roja, amarilla y verde, dependiendo de el nivel de alerta) y un buzzer para complementar la alerta visual, además la representación visual de las variabes mediante una pantalla OLED. Posterior se determinó el uso de la ESP-32 en modo STA (station mode) [9], de esta manera la ESP-32 tiene la capacidad de acceder a la WLAN de la Alcaldía (simulada con el hotspot móvil) y así solo los usuarios conectados direactamente a la red de la Alcaldía pueden acceder al dashboard ya que este se aloja en un servidor embebido dentro de la ESP-32. Todo el tema web funcionara mediante HTTP y handlers que manejen los eventos como el silenciado y el recibimiento de datos. Por último se determinó añadir un gateway IoT programado en una Raspberry Pi, la cuál tiene como objetivo almacenar y procesar datos localmente, además, debe funcionar como broker MQTT para manejar la telemtría entre dispositivo IoT y plataforma IoT. Para el broker se decidió usar Mosquitto [29] y en cuanto al QoS se optó por 1 [30], para balancear velocidad y seguridad de envío y recepción, ya que aunque no todos los datos sean crítcos pueden haber casos en que es necesario que la alerta llegue con seguridad.
+En la fase previa del challenge se construyó un dispositivo IoT para captar variables ambientales — humedad del suelo, lluvia, inclinación y vibraciones — mediante los sensores Raindrop Detector [4], MPU6050 (acelerómetro) [5], FC-28 (humedad) [6] y SW-420 (vibración) [7]. A diferencia de la iteración anterior, la toma de datos se realiza ahora con una interruption service routine (ISR), lo que mejora el rendimiento y garantiza mediciones en tiempo real: al detectarse un evento en el pin, la ISR toma la muestra de inmediato [10]. Con estos datos se aplica una lógica de fusión que compara y combina variables para determinar el nivel de alerta. En esta primera fase, las alertas se emiten in situ mediante LEDs (rojo, amarillo y verde según el nivel), un buzzer como refuerzo sonoro y una pantalla OLED para la visualización de variables.
+
+Posteriormente se incorporó una ESP32 en modo STA (station) [9], permitiendo el acceso a la WLAN de la Alcaldía (simulada con un hotspot móvil). Así, solo usuarios conectados a esa red pueden acceder al dashboard alojado en un servidor embebido en la propia ESP32. La capa web opera sobre HTTP con handlers para eventos como silenciado y recepción de datos.
+
+Finalmente, esta iteración añade un gateway IoT basado en Raspberry Pi para almacenamiento y procesamiento local y además como broker MQTT. Se seleccionó Mosquitto [29] y QoS 1 [30] para equilibrar velocidad con confiabilidad en el envío/recepción (aunque no todo dato es crítico, ciertas alertas requieren entrega garantizada). La plataforma IoT que expone los datos y actúa como suscriptor en la arquitectura MQTT es Ubidots, elegida por su facilidad de integración. Como paso final, un módulo de IA analizará la telemetría y generará recomendaciones para la toma de decisiones de las autoridades.
 
 ### Diagrama de Bloques
 
@@ -180,13 +184,27 @@ Configura WiFi en modo estación (STA) y monta un servidor HTTP con tres rutas:
 
 Dashboard de una sola página: pinta KPIs, gráficas tipo sparkline [13] y cajas de históricos debajo de cada gráfica, siguiendo el mismo estilo y formato de tu ejemplo. El cliente hace polling periódico a /state.json. Al pulsar “Silenciar 10 s”, aborta el polling en curso para priorizar la llamada a /silence y, tras una breve pausa, retoma el polling.
 
-#### Módulo combinación de señales y silencio
+#### Módulo de combinación de señales y silencio
 
 Fusiona los riesgos elementales (lluvia, suelo, vibración, inclinación) en un nivel de alerta: 0=VERDE, 1=AMARILLA, 2=ROJA, con lógica simple por conteo. Controla LEDs y buzzer (parpadeo solo en ROJO). Si el sistema está en “silencio”, fuerza siempre “solo LED VERDE” y buzzer apagado, independientemente de los riesgos crudos. Incluye el handler /silence con acción inmediata en hardware. Además para priorizar el silencio se utiliza AbortController() [12] el cual permite acabar con cualquier web request presente, en este caso el request de las variables al dispositivo IoT.
 
 #### Módulo JSON y HTTP
 
 Genera cada ~5 Hz un JSON compacto con el estado actual y lo expone por /state.json. En el loop se atiende server.handleClient() muy frecuentemente para minimizar la latencia del endpoint /silence.
+
+#### Módulo MQTT
+
+### Programación del gateway IoT
+#### Módulo MQTT
+s
+
+#### Módulo de almacenamiento de datos
+s
+
+#### Módulo de procesamiento de datos
+s
+
+### Programación de la plataforma IoT en nube
 
 ### Librerías
 _Resumen_: A continuación se listan las librerías empleadas y su rol principal en el sistema (conectividad, sensores, visualización y procesamiento).
