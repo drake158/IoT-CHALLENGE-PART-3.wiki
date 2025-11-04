@@ -1,12 +1,12 @@
 # Motivación
 La motivación del proyecto es contar con una alerta temprana de deslizamientos que funcione aun sin internet. En muchas zonas rurales la conexión falla y depender de la nube agrega retrasos y riesgos. Con un ESP32 y un servidor embebido el procesamiento ocurre en el lugar. Las alertas son rápidas y visibles. El dashboard está disponible dentro de la red local de la Alcaldía para quienes lo necesitan.
 
-También buscamos una solución de bajo costo y fácil de instalar. Así puede adoptarse en comunidades con pocos recursos. El proyecto además fortalece el aprendizaje en sensores, programación con interrupciones, fusión de datos y creación de interfaces simples. La base es escalable para añadir mejores sensores, mejores filtros y un enlace externo opcional sin perder la autonomía local.
+También buscamos una solución de bajo costo y fácil de instalar. Así puede adoptarse en comunidades con pocos recursos. El proyecto además fortalece el aprendizaje en sensores, programación con interrupciones, fusión de datos y creación de interfaces simples. La base es escalable para añadir mejores sensores, mejores filtros y un enlace externo con la nube, sin perder la autonomía local.
 
 ---
 
 # Resumen
-Durante esta etapa del challenge, se retomará el dispositivo IoT diseñado previamente y se le implementará la conectividad mediante un embedded server [1]. A través de este servidor, cualquier dispositivo conectado a la red local generada por la ESP-32 podrá acceder a un dashboard, el cual desplegará datos históricos recopilados por los sensores, información en tiempo real, notificaciones y una funcionalidad para desactivar las alarmas que se activen en el sitio de medición. A continuación se presentará el proceso de diseño previo y el desarrollo de las nuevas funcionalidades de conectividad.
+En la etapa final del challenge, retomaremos el dispositivo IoT diseñado en fases previas y lo conectaremos a la nube mediante una Raspberry Pi que actuará como gateway. La telemetría de los sensores se enviará a través de MQTT, mediante el broker Mosquitto, siguiendo el modelo publicador/suscriptor. Se conservarán todas las funcionalidades desarrolladas previamente y se añadirá la integración con el dashboard en línea de Ubidots para la visualización de datos.
 
 ---
 
@@ -33,6 +33,7 @@ Para el desarrollo del prototipo IoT de detección de deslizamientos se tuvieron
 - Confiabilidad: se implementa la lectura de al menos tres variables diferentes (inclinación, lluvia y humedad/vibración), de modo que la alerta no dependa de una única variabale.  
 - Compatibilidad de red: el sistema utiliza un servidor web embebido en el ESP32 que solo funciona dentro de la red de la Alcaldía, cumpliendo con la restricción planteada.  
 - Usabilidad: el tablero de control es accesible desde cualquier navegador en un PC o celular conectado a la WLAN, sin necesidad de instalar software adicional.  
+- Conectividad: el tablero de control será accesible a través de la plataforma Ubidots desde cualquier dispositivo conectado a cualquier red de internet.
 
 ### Criterios de diseño establecidos
 Los criterios de diseño definidos para el prototipo fueron los siguientes:
@@ -53,7 +54,17 @@ Los criterios de diseño definidos para el prototipo fueron los siguientes:
 
 8. Desactivación de alarmas: por medio de el dashboard se debe poder desactivar las alarmas en sitio.
 
-9. Ejecución en tiempo real: las lecturas de sensores deben realizarse desde una rutina de interrupción (ISR) o un hilo paralelo para no afectar la respuesta del sistema.
+9. Ejecución en tiempo real: las lecturas de sensores y transmición de dataos deben realizarse desde una rutina de interrupción (ISR) o un hilo paralelo para no afectar la respuesta del sistema.
+
+10. Gateway IoT: los datos deben ser transmitidos por un disposisito IoT al gateway desarrollado en una Raspberry Pi. El gateway debe almacenar y procesar estos datos localmente antes de ser enviados a la plataforma en nube.
+
+11. Transmición MQTT: la transmisición de datos entre Dispositivo IoT ↔ Gateway IoT ↔ Plataforma en nube debe ser realizada mediante el protocolo de mensajería MQTT.
+
+12. Plataforma en la nube: la plataforma actuará como suscriptor MQTT para los datos enviados por el gateway IoT y los mostrará en el dashboard de Ubidots en tiempo real.
+
+13. Seguridad de la plataforma en nube: únicamente personal autorizado puede acceder al dashboard en Ubidots.
+
+14. Integración con IA: se debe integrar un módulo de IA que permita generar predicciones o recomendaciones para la toma de decisión.
 
 ---
 
@@ -64,15 +75,15 @@ Asimismo, el sistema presenta restricciones derivadas de las características pr
 
 Otro aspecto a considerar es la autonomía energética del dispositivo, la cual depende directamente de la capacidad de la fuente de alimentación seleccionada. Esta condición puede afectar el tiempo de operación continua en zonas donde no exista acceso a redes eléctricas convencionales.
 
-Adicionalmente, la conectividad del sistema presenta restricciones significativas. Por un lado, el servidor embebido instalado en el dispositivo depende de la estabilidad de la red local que este genere, lo que puede limitar el acceso simultáneo de múltiples usuarios y restringir la disponibilidad de los datos en entornos de alta demanda. Por otro lado, al conectarse a la WLAN proporcionada por la alcaldía, el sistema queda sujeto a las condiciones de cobertura, ancho de banda y políticas de seguridad impuestas por la administración de la red, factores que podrían afectar la continuidad del servicio, la velocidad de transmisión de datos y la confiabilidad de las notificaciones.
+Adicionalmente, la conectividad del sistema presenta restricciones significativas. Por un lado, el servidor embebido instalado en el dispositivo depende de la estabilidad de la red local que este genere, lo que puede limitar el acceso simultáneo de múltiples usuarios y restringir la disponibilidad de los datos en entornos de alta demanda. Por otro lado, al conectarse a la WLAN proporcionada por la alcaldía, el sistema queda sujeto a las condiciones de cobertura, ancho de banda y políticas de seguridad impuestas por la administración de la red, factores que podrían afectar la continuidad del servicio, la velocidad de transmisión de datos y la confiabilidad de las notificaciones. La integración de múltiples sensores en un solo sistema requiere una calibración periódica para asegurar la coherencia de los datos, lo que representa un desafío adicional en términos de mantenimiento.
 
-Finalmente, la integración de múltiples sensores en un solo sistema requiere una calibración periódica para asegurar la coherencia de los datos, lo que representa un desafío adicional en términos de mantenimiento.
+En MQTT, QoS 0/1 y mensajes retenidos pueden causar pérdidas o datos obsoletos si la red es inestable; calibrar bien keep-alive y asegurar TLS evita desconexiones. En Ubidots, hay límites de tasa y tamaño, autenticación por token y cierta latencia de visualización; conviene versionar variables y usar reintentos con buffer local. La Raspberry Pi es un punto único de fallo: cortes de energía, desgaste de la SD y falta de watchdog/NTP afectan publicación y timestamps; se recomienda fuente estable, imagen de respaldo y políticas de buffer con límites. En conjunto, mantener tópicos consistentes, métricas básicas y hardening de seguridad mejora la resiliencia.
 
 ---
 
 ## Diseño del sistema IoT
 ### Diseño preliminar del dispositivo IoT
-Durante la fase previa del challenge se creó un dispositivo IoT con el objetivo de captar diferentes variables del ambiente como la humedad del suelo, la lluvia, la inclinación del suelo y las vibraciones mediante sensores como el Raindrop Detector [4], MPU6050 (acelerómetro) [5] , FC-28 (humedad del suelo) [6] y el SW-420 (vibración) [7]. En contraste con la fase anterior, ahora la medida de las variables se hacen en ISR (Interrupt service routine) para mejorar el rendimiento del programa y asegurando que las mediciones se tomen en tiempo real, es decir, cuando un pin detecte input toma la medida imediatamente a través de un ISR [10]. A partir de los datos captados mediante los sensores se implementó una lógica de fusión que compara y combina las variables para determinar el nivel de alerta que se va a emitir. Todas las alertas de esta primera fase eran "in situ", es decir, en el lugar de la medida. En este caso se implementaron alertas de color mediante luces LED (roja, amarilla y verde, dependiendo de el nivel de alerta) y un buzzer para complementar la alerta visual, además la representación visual de las variabes mediante una pantalla OLED. Posterior se determinó el uso de la ESP-32 en modo STA (station mode) [9], de esta manera la ESP-32 tiene la capacidad de acceder a la WLAN de la Alcaldía (simulada con el hotspot móvil) y así solo los usuarios conectados direactamente a la red de la Alcaldía pueden acceder al dashboard ya que este se aloja en un servidor embebido dentro de la ESP-32. Todo el tema web funcionara mediante HTTP y handlers que manejen los eventos como el silenciado y el recibimiento de datos.
+Durante la fase previa del challenge se creó un dispositivo IoT con el objetivo de captar diferentes variables del ambiente como la humedad del suelo, la lluvia, la inclinación del suelo y las vibraciones mediante sensores como el Raindrop Detector [4], MPU6050 (acelerómetro) [5] , FC-28 (humedad del suelo) [6] y el SW-420 (vibración) [7]. En contraste con la fase anterior, ahora la medida de las variables se hacen en ISR (Interrupt service routine) para mejorar el rendimiento del programa y asegurando que las mediciones se tomen en tiempo real, es decir, cuando un pin detecte input toma la medida imediatamente a través de un ISR [10]. A partir de los datos captados mediante los sensores se implementó una lógica de fusión que compara y combina las variables para determinar el nivel de alerta que se va a emitir. Todas las alertas de esta primera fase eran "in situ", es decir, en el lugar de la medida. En este caso se implementaron alertas de color mediante luces LED (roja, amarilla y verde, dependiendo de el nivel de alerta) y un buzzer para complementar la alerta visual, además la representación visual de las variabes mediante una pantalla OLED. Posterior se determinó el uso de la ESP-32 en modo STA (station mode) [9], de esta manera la ESP-32 tiene la capacidad de acceder a la WLAN de la Alcaldía (simulada con el hotspot móvil) y así solo los usuarios conectados direactamente a la red de la Alcaldía pueden acceder al dashboard ya que este se aloja en un servidor embebido dentro de la ESP-32. Todo el tema web funcionara mediante HTTP y handlers que manejen los eventos como el silenciado y el recibimiento de datos. Por último se determinó añadir un gateway IoT programado en una Raspberry Pi, la cuál tiene como objetivo almacenar y procesar datos localmente, además, debe funcionar como broker MQTT para manejar la telemtría entre dispositivo IoT y plataforma IoT. Para el broker se decidió usar Mosquitto [29] y en cuanto al QoS se optó por 1 [30], para balancear velocidad y seguridad de envío y recepción, ya que aunque no todos los datos sean crítcos pueden haber casos en que es necesario que la alerta llegue con seguridad.
 
 ### Diagrama de Bloques
 
@@ -282,8 +293,8 @@ La solución con servidor embebido en la ESP32 cumplió el objetivo de ofrecer c
 ---
 
 # Referencias
-[1] “ESP32 Web Server - Arduino IDE | Random Nerd Tutorials,” Jul. 16, 2018. https://randomnerdtutorials.com/esp32-web-server-arduino-ide/
-
+[1] MQTT, “MQTT - The Standard for IoT Messaging,” mqtt.org, 2024. https://mqtt.org/
+‌‌
 ‌[2] S. Hao, W. Hao, J. Fu, F. Jiang, y Q. Zhang, “Landslide Monitoring and Early Warning System based on Edge Computing,” IOP Conf. Ser.: Earth Environ. Sci., vol. 861, no. 4, Art. no. 042056, 2021, doi: 10.1088/1755-1315/861/4/042056.
 
 [3] S. Bagwari, A. Gehlot, R. Singh, N. Priyadarshi, and B. Khan, “Low-Cost Sensor-Based and LoRaWAN Opportunities for Landslide Monitoring Systems on IoT Platform: A Review,” IEEE Access, vol. 10, pp. 7107–7127, 2022, doi: https://doi.org/10.1109/access.2021.3137841.
@@ -337,4 +348,9 @@ La solución con servidor embebido en la ESP32 cumplió el objetivo de ofrecer c
 [27] Espressif Systems, “Analog to Digital Converter (ADC) — ESP32 (canales ADC1, resolución y calibración),” disponible en: https://docs.espressif.com/projects/esp-idf/en/stable/esp32/api-reference/peripherals/adc.html. Accedido: 29 Sep. 2025.
 
 ‌[28] Arduino.cc, 2025. https://docs.arduino.cc/libraries/pubsubclient/. Accedido: 30 Oct. 2025.
+
+[29] Eclipse Foundation, “Eclipse Mosquitto,” Eclipse Mosquitto, Jan. 08, 2018. https://mosquitto.org/. Accedido: 4 Nov. 2025.
+‌
+[30] T. H. Team, “Quality of Service 0,1 & 2 - MQTT Essentials: Part 6,” www.hivemq.com, Feb. 16, 2015. https://www.hivemq.com/blog/mqtt-essentials-part-6-mqtt-quality-of-service-levels/. Accedido: 4 Nov. 2025.
+‌
 
