@@ -196,7 +196,7 @@ Genera cada ~5 Hz un JSON compacto con el estado actual y lo expone por /state.j
 
 ### Programación del gateway IoT
 #### Módulo MQTT
-s
+En el gateway (Raspberry Pi) montamos Mosquitto como punto central de la mensajería y definimos tópicos jerárquicos para la telemetría: site/{label}/state, rainPct, rainRaw, soilRaw, rollRel, pitchRel, tiltRate, vibWin, alert y flags. El dispositivo publica hacia el broker, el cual los almacena y el bridge del gateway reenvía esos tópicos a la plataforma en la nube (Ubidots). La emisión se realiza fuera del bucle principal con un timer de transmisión a ~2 Hz: una ISR levanta un flag (txFlag) y, al detectarlo en loop(), se publica un snapshot JSON compacto en site/{label}/state junto con cada variable en su tópico dedicado. El cliente MQTT mantiene la sesión con mqttClient.loop() y reconecta de forma no bloqueante cuando es necesario; las etiquetas de dispositivo y el host/puerto del broker se parametrizan (DEV_LABEL, MQTT_SERVER, MQTT_PORT) para facilitar despliegue.
 
 #### Módulo de almacenamiento de datos
 s
