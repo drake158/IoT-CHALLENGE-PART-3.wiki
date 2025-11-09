@@ -90,7 +90,7 @@ Posteriormente se incorporó una ESP32 en modo STA (station) [9], permitiendo el
 Finalmente, esta iteración añade un gateway IoT basado en Raspberry Pi para almacenamiento y procesamiento local y además como broker MQTT. Se seleccionó Mosquitto [29] y QoS 1 [30] para equilibrar velocidad con confiabilidad en el envío/recepción (aunque no todo dato es crítico, ciertas alertas requieren entrega garantizada). La plataforma IoT que expone los datos y actúa como suscriptor en la arquitectura MQTT es Ubidots, elegida por su facilidad de integración. Como paso final, un módulo de IA analizará la telemetría y generará recomendaciones para la toma de decisiones de las autoridades.
 
 ### Diagrama de Bloques
-<img width="663" height="1552" alt="Diagrama de bloques" src="https://github.com/user-attachments/assets/7039fd03-b654-48e4-86b1-7705a0436e5a" />
+<img width="1303" height="1780" alt="digrama de bloques" src="https://github.com/user-attachments/assets/4313671b-03e2-4106-b8e1-111bec69d5c9" />
 
 ### Esquemáticos de interconexión
 
