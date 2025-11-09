@@ -260,36 +260,1270 @@ Para la experimentación física se realizó una maqueta con el fin de simular l
 <img width="600" height="1000" alt="image" src="https://github.com/user-attachments/assets/e9e93f10-4dfa-48b2-93fc-cf6f205b6303" />
 
 ## Resultados
-El dispositivo IoT se conecta a un punto de acceso inalámbrico creado desde un teléfono celular, lo que permite establecer la comunicación sin necesidad de una red fija o infraestructura adicional. Una vez dentro de esta red, cualquier dispositivo conectado podrá acceder a la página web alojada en la dirección IP 172.20.10.10, la cual actúa como interfaz principal del sistema. En esta página se recopilan los datos enviados por el dispositivo y se presentan de manera clara y dinámica a través de gráficas interactivas, lo que facilita su interpretación y análisis en tiempo real.
+El dispositivo IoT se conecta al nuevo gateway implementado en una Raspberry Pi, accesible en la red local como admin@deslizamientos.local. La comunicación entre el dispositivo y el gateway se realiza vía MQTT. El gateway persiste la telemetría en una base de datos SQLite y, mediante un script en Python, consulta los registros pendientes, los reenvía al dashboard de Ubidots y marca cada fila como enviada (flag = 1) tras la confirmación. En paralelo, el sistema genera un prompt para ChatGPT que, con base en los datos más recientes, produce una recomendación operativa para el agente responsable del dashboard.
 
-La transmisión de la información se realiza mediante el formato de texto JSON. Gracias a este formato, los datos pueden ser procesados eficientemente por la página web, transformándose en representaciones gráficas que proporcionan al usuario una visión inmediata del comportamiento y estado de las variables monitoreadas. En conjunto, este esquema de conexión y visualización convierte al sistema en una solución práctica y accesible para la recolección, gestión y análisis de información en entornos de red local.
+## Análisis de resultados (redacción apoyada por IA)
 
-## Análisis de resultados
+La solución propuesta cumple con los requisitos 10 y 11 al usar una Raspberry Pi como gateway que almacena en SQLite y procesa antes de reenviar, con mensajería MQTT y QoS 1 entre dispositivo, gateway y nube; el 12 se alinea con Ubidots como suscriptor y dashboard casi en tiempo real, aunque conviene vigilar latencias y el mapeo estable de variables; el 13 requiere reforzar controles de acceso (tokens rotados, roles, 2FA) y TLS/ACL en Mosquitto; el 14 avanza con un módulo de IA que genera recomendaciones, sin embargo, se podría añadir más a este módulo, como por ejemplo predicciones. Operativamente, asegura idempotencia por posibles duplicados de QoS 1, marca “enviado = 1” solo tras confirmación y registra timestamp y reintentos; mantén la sesión con mqttClient.loop(), reconexión no bloqueante y bridge documentado con tópicos versionados. Para robustez, añade watchdogs (systemd) para Mosquitto y el script Python, rotación de logs, retención/limpieza de SQLite y buffer offline con límites y backoff. Mejora observabilidad con métricas de reconexiones, confirmaciones, lag hacia la nube y tamaño de cola, en un panel técnico separado. Con estos ajustes de seguridad, resiliencia y trazabilidad de IA, la arquitectura queda lista para pruebas de campo y escalado controlado. Por último gracias a Ubidots la accesisibilidad a nivel de país es posible mientras un administrador de acceso al dashboard.
 
-El sistema IoT cumplió con los objetivos principales de conectividad y visualización. La ESP32 alojó un servidor web en la IP 172.20.10.10, accesible desde cualquier dispositivo conectado al punto de acceso del celular. Esto permitió consultar en tiempo real los datos enviados en formato JSON y graficarlos dinámicamente en un dashboard sencillo, garantizando una interpretación clara de las variables medidas.
-
-En las pruebas, los sensores respondieron de manera coherente a los estímulos simulados en la maqueta, activando alarmas y actualizando el tablero en tiempo real. Esto confirmó la pertinencia de la lógica de umbrales y la capacidad del sistema para detectar condiciones de riesgo con buena precisión, aunque el uso de sensores económicos generó cierto nivel de ruido y la conectividad dependió de la estabilidad del punto de acceso móvil.
-
-Entre las limitaciones más relevantes se identificó la necesidad de optimizar el software para evitar fragmentación de código, así como mejorar el cableado interno del prototipo para aumentar confiabilidad y mantenimiento. Aun con estas dificultades, el dispositivo demostró ser una solución funcional y escalable, que puede evolucionar con sensores de mayor precisión e infraestructura de red más robusta.
 
 ---
 
 # Retos presentados
-Al momento de programar la depuración del código se presentó mucho "código espagueti" donde programabamos y una vez funcional un código cambiado no se eliminaban los módulos editados, causando caos en el código. Además al reducir el tamaño del dispositivo se complicó el orden de los cables, un aspecto a mejorar en el dispositivo. La cuestión de falsos positivos fue importante durante la experimentación pero se pudo corregir mediante múltiples pruebas.Otro de los retos que se presentaron fue la optimización de datos, es decir, el poder activar el silenciado y transmitir los datos captados de forma eficiente. 
+Un reto presentado fue compactar el prototipo del dispotsitivo IoT, haciendo más pequeño el espacio que ocupa para facilitar su uso. Además se presentaron problemas al momento de programar el gateway ya quqe en ocasiones se observaron fallos por la SD, sin embargo, con prueba y error fueron solucionados. Además la conexión entre el gateway y ubidots presentó ligeros problemas por la token de acceso, sin embargo, revisando y probando con las variables de entorno se pudo solucionar.
 
 ---
 
 # Conclusiones
-La solución con servidor embebido en la ESP32 cumplió el objetivo de ofrecer conectividad local y visualización en tiempo casi real sin depender de la nube, lo que favorece la resiliencia en entornos con conectividad limitada. La fusión de señales con umbrales y periodos de persistencia, junto con promedios móviles y ventanas para vibración, redujo falsos positivos y permitió alertas coherentes en las pruebas. La estimación de orientación y tasa de cambio con la IMU amplió la detección a movimientos lentos y choques, mientras que la doble notificación en sitio y en el dashboard mejoró la consciencia situacional. Persisten límites derivados de sensores económicos y recursos de la ESP32, así como la dependencia de la WLAN para acceso concurrente, pero el diseño demostró ser funcional, escalable y alineado con criterios básicos de seguridad, usabilidad y compatibilidad. Se identificaron mejoras necesarias en ordenamiento del cableado y refactorización del software para elevar mantenibilidad y confiabilidad, dejando una base reproducible para evolucionar hacia sensores de mayor precisión y despliegues de campo.
+
 
 ---
 
 # Anexos
 ## Código fuente
 
-```
+```cpp
+/*
+  ESP32 – Alerta de deslizamientos (IMU, lluvia, suelo, vibración)
+  ----------------------------------------------------------------------------
+  - Dashboard web sin recarga (canvas + cajas de históricos bajo cada gráfica)
+  - Silencio prioritario: al pulsar "Silenciar 10 s" (GET /silence)
+  - Sensores: lluvia (ADC), suelo (ADC), vibración (digital), inclinación (IMU)
+  - Exporta estado liviano en /state.json (≈5 Hz), sin recargar la página
+  ----------------------------------------------------------------------------
+*/
+
+#include <WiFi.h>
+#include <WebServer.h>
+#include <Wire.h>
+#include <Adafruit_MPU6050.h>
+#include <Adafruit_Sensor.h>
+#include <U8g2lib.h>
+#include <movingAvg.h>
+#include <math.h>
+
+//====================== MQTT (Mosquitto) ======================//
+// (BLOQUE AÑADIDO) Cliente MQTT no bloqueante con publicación por ISR->flag
+#include <PubSubClient.h>
+#define MQTT_HOST "deslizamientos.local"    // Hostname mDNS de la Raspberry Pi
+#define MQTT_PORT 1883                   // Puerto Mosquitto por defecto
+#define MQTT_USER "admin"                // Usuario MQTT (ajústalo si corresponde)
+#define MQTT_PASS "admin"                     // Password MQTT si aplica (dejar "" si no)
+
+WiFiClient    mqttNet;                   // Transporte TCP sobre WiFi
+PubSubClient  mqttClient(mqttNet);       // Cliente MQTT
+const char*   MQTT_TOPIC_STATE = "deslizamientos/state";
+
+// Timer HW dedicado a publicación (1 Hz) -> ISR mínima: levanta flag
+hw_timer_t* mqttTimer = nullptr;
+volatile bool mqttFlag = false;
+void IRAM_ATTR onMqttTimer(){ mqttFlag = true; }
+
+// ID de cliente y rutina de conexión/reintento no bloqueante
+static String mqttClientId;
+
+// Intenta (re)conexión rápida y atiende loop interno (no bloqueante)
+void ensureMqtt(){
+  if(!mqttClient.connected()){
+    if(mqttClientId.length()==0){
+      mqttClientId = "esp32-desliz-" + String((uint32_t)ESP.getEfuseMac(), HEX);
+    }
+    mqttClient.setServer(MQTT_HOST, MQTT_PORT);
+    bool ok = false;
+    if (strlen(MQTT_USER) || strlen(MQTT_PASS)) {
+      ok = mqttClient.connect(mqttClientId.c_str(), MQTT_USER, MQTT_PASS);
+    } else {
+      ok = mqttClient.connect(mqttClientId.c_str());
+    }
+    // Si falla, simplemente no bloquea; reintenta en próximas vueltas.
+    (void)ok;
+  }
+  mqttClient.loop(); // Mantenimiento interno (pings, ack, etc.)
+}
+//====================== FIN MQTT (Mosquitto) ==================//
+
+
+//=============================================================================
+// 1) CONFIGURACIÓN GENERAL (WiFi, pines, constantes, filtros)
+//=============================================================================
+
+//--- WiFi (STA) ---------------------------------------------------------------
+#define WIFI_SSID "Juandi"
+#define WIFI_PASS "12345678"
+
+//--- Sensores/Umbrales --------------------------------------------------------
+#define RAIN_MODE_BINARY 0            // 0=intensidad %, 1=binario
+enum SoilType { CAPACITIVE, RESISTIVE };
+const SoilType SOIL_SENSOR_TYPE = CAPACITIVE;
+
+//--- Pines (ESP32 DevKit V1) --------------------------------------------------
+const int PIN_RAIN_AO    = 34;
+const int PIN_SOIL_AO    = 35;
+const int PIN_VIB_DO     = 4;
+const int PIN_LED_RED    = 12;
+const int PIN_LED_YELLOW = 13;
+const int PIN_LED_GREEN  = 27;
+const int PIN_BUZZER     = 14;
+
+//--- Buzzer activo-bajo -------------------------------------------------------
+#define BUZZER_ACTIVE_LOW 1
+inline void BUZZER_WRITE(bool on){ digitalWrite(PIN_BUZZER, BUZZER_ACTIVE_LOW ? !on : on); }
+inline void BUZZER_OFF(){ BUZZER_WRITE(false); }
+inline void BUZZER_ON(){  BUZZER_WRITE(true);  }
+
+//--- Objetos de hardware/librerías -------------------------------------------
+Adafruit_MPU6050 mpu;
+U8G2_SSD1306_128X64_NONAME_F_SW_I2C oled(U8G2_R0, 26, 25, U8X8_PIN_NONE);
+
+//--- Promedios móviles (ruido ADC) -------------------------------------------
+movingAvg rainAvg(10), soilAvg(10);
+
+//--- Umbrales de lluvia y suelo ----------------------------------------------
+int RAIN_ADC_DRY = 4000;                // lluvia: seco ≈ alto ADC
+int RAIN_ADC_WET = 1200;                // lluvia: muy mojado ≈ bajo ADC
+const uint32_t RAIN_HOLD_MS = 4000;     // persistencia para marcar riesgo
+const int RAIN_WET_ADC_THRESH = 1600;   // umbral binario
+
+const int SOIL_WET_ADC_CAP = 1800;      // suelo capacitivo: <1800 muy húmedo
+const int SOIL_WET_ADC_RES = 2800;      // suelo resistivo:  >2800 muy húmedo
+const uint32_t SOIL_HOLD_MS = 5000;
+
+//--- Vibración (ventanas deslizantes) ----------------------------------------
+volatile uint32_t vibPulses = 0;        // ISR mínima: solo cuenta pulsos
+void IRAM_ATTR vibISR(){ vibPulses++; }
+const uint32_t VIB_WINDOW_MS=2000;
+const uint32_t VIB_PULSES_RISK=3;
+const uint32_t VIB_HOLD_MS=3000;
+
+//--- Inclinación / tasa robusta ----------------------------------------------
+float ROLL_OFFS=0.0f, PITCH_OFFS=0.0f;  // baseline de orientación
+const float TILT_ABS_DEG_THRESH = 12.0f;
+const float TILT_RATE_DEG_PER_H  = 5.0f;
+const float SHOCK_G_THRESH       = 0.80f;
+const uint32_t IMU_WARMUP_MS     = 800;
+const uint32_t IMU_BASELINE_MS   = 2000;
+
+const uint32_t RATE_WIN_MS        = 5000;    // ventana para derivada
+const float    ANGLE_DEADBAND_DEG = 0.05f;   // ignora saltos muy pequeños
+const float    EMA_TAU_MS         = 4000.0f; // constante tiempo EMA (ms)
+
+//=============================================================================
+// 2) ESTADO DE EJECUCIÓN (timers, flags, salidas, variables expuestas)
+//=============================================================================
+
+//--- Buzzer (parpadeo solo en ROJO) ------------------------------------------
+bool buzzerOn=false;
+unsigned long lastBuzzToggle=0;
+const uint32_t BUZZ_PERIOD_MS=300;
+
+//--- Muestreo por timer HW (ISR mínima: flag) --------------------------------
+hw_timer_t* sampleTimer=nullptr;
+volatile bool sampleFlag=false;
+void IRAM_ATTR onSampleTimer(){ sampleFlag=true; }
+
+//--- Variables de muestreo ----------------------------------------------------
+int   rainRaw=0, soilRaw=0;
+float rainAvgVal=0.0f, soilAvgVal=0.0f;
+sensors_event_t lastA,lastG,lastT;
+
+//--- Tasa de inclinación (estado de filtro) ----------------------------------
+static float g_tiltRateDegPerHour=0.0f;
+static float emaRoll=0.0f, emaPitch=0.0f;
+static bool  emaInit=false;
+static unsigned long lastEmaMs=0, lastRateWinTick=0;
+static float lastEmaRoll=0.0f, lastEmaPitch=0.0f;
+
+//--- Ventana de silencio (fin en millis) -------------------------------------
+volatile unsigned long silenceUntil=0;
+
+//--- Servidor HTTP y estado actual exportado ---------------------------------
+WebServer server(80);
+
+volatile int   cur_rainRaw=0, cur_soilRaw=0;
+volatile float cur_rainPct=0.0f, cur_rollRel=0.0f, cur_pitchRel=0.0f, cur_tiltRate=0.0f;
+volatile bool  cur_rainRisk=false, cur_soilRisk=false, cur_vibRisk=false, cur_tiltRisk=false, cur_shock=false;
+volatile uint8_t  cur_alert=0; // 0=VERDE, 1=AMARILLA, 2=ROJA
+volatile uint32_t cur_vibLastWin=0;
+
+//--- Snapshot JSON para /state.json (ligero ~5 Hz) ---------------------------
+static String lastStateJson;
+unsigned long lastStateMs=0;
+const uint32_t STATE_PERIOD_MS=200; // 5 Hz
+
+//--- Utilidades internas ------------------------------------------------------
+inline bool wrapAfter(unsigned long t){ return (long)(t - millis()) > 0; }
+float clampf(float v, float lo, float hi){ return (v<lo)?lo:((v>hi)?hi:v); }
+void computeAngles(const sensors_event_t& a, float& rollDeg, float& pitchDeg){
+  float ax=a.acceleration.x, ay=a.acceleration.y, az=a.acceleration.z;
+  rollDeg  = atan2f(ay, az) * 180.0f / PI;
+  pitchDeg = atan2f(-ax, sqrtf(ay*ay + az*az)) * 180.0f / PI;
+}
+float mapWetPercentFromADC(int adc, int dryADC, int wetADC){
+  if(wetADC>=dryADC) wetADC=dryADC-1;
+  adc=constrain(adc, wetADC, dryADC);
+  float pct=(float)(dryADC - adc) / (float)(dryADC - wetADC) * 100.0f;
+  return clampf(pct, 0, 100);
+}
+void calibrateIMU(){
+  // Toma baseline de roll/pitch en reposo. Reinicia filtros de tasa.
+  Serial.println("Calibrando IMU...");
+  unsigned long t0=millis(); while(millis()-t0<IMU_WARMUP_MS){ delay(5); }
+  const int N=200; double sumR=0,sumP=0;
+  for(int i=0;i<N;i++){
+    sensors_event_t a,g,t; mpu.getEvent(&a,&g,&t);
+    float r,p; computeAngles(a,r,p); sumR+=r; sumP+=p;
+    delay(IMU_BASELINE_MS/N);
+  }
+  ROLL_OFFS=(float)(sumR/N); PITCH_OFFS=(float)(sumP/N);
+  emaInit=false; g_tiltRateDegPerHour=0.0f;
+}
+
+//=============================================================================
+// 3) INTERFAZ WEB: HTML (con gráficas y cajas de históricos)
+//=============================================================================
+static const char INDEX_HTML[] PROGMEM = R"HTML(
+<!DOCTYPE html><html lang="es"><head><meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1"/>
+<title>IoT Deslizamientos</title>
+<style>
+:root{--bg:#0b0e10;--card:#12161a;--accent:#41d1b6;--ok:#18b26b;--warn:#f9c846;--danger:#ff5d57;--text:#e7eef5}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font-family:system-ui,Segoe UI,Roboto}
+.header{padding:12px 16px;border-bottom:1px solid #1c2229;display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.badge{padding:4px 10px;border-radius:999px;font-weight:700}
+.state-0{background:rgba(24,178,107,.15);color:var(--ok)}
+.state-1{background:rgba(249,200,70,.15);color:var(--warn)}
+.state-2{background:rgba(255,93,87,.15);color:var(--danger)}
+.small{font-size:12px;color:#9fb1c4}
+.btn{appearance:none;border:0;padding:8px 12px;border-radius:10px;color:#081217;background:var(--accent);font-weight:800;cursor:pointer}
+.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;padding:14px}
+.card{background:var(--card);border:1px solid #1c2229;border-radius:14px;padding:12px}
+.kpi{font-size:28px;font-weight:800;margin:6px 0}
+canvas{width:100%;height:80px;background:linear-gradient(180deg,#12161a,#101418)}
+/* Cajas de históricos bajo cada gráfica (como tu formato) */
+.data{margin-top:8px;font-family:ui-monospace,Consolas,monospace;font-size:12px;
+      background:#0e1318;border:1px solid #1d242c;border-radius:10px;padding:8px;
+      max-height:120px;overflow:auto;white-space:nowrap}
+@media (max-width:800px){.grid{grid-template-columns:1fr}}
+</style>
+</head><body>
+  <div class="header">
+    <strong>IoT Deslizamientos</strong>
+    <span id="state" class="badge state-0">VERDE</span>
+    <!-- (Se quitó la hora al lado del botón) -->
+    <button id="silence" class="btn" title="Silenciar 10 s">Silenciar 10 s</button>
+    <span id="silenceLeft" class="small"></span>
+  </div>
+
+  <div class="grid">
+    <div class="card">
+      <div class="kpi"><span id="rainPct">0</span>% lluvia — ADC <span id="rainRaw">0</span></div>
+      <canvas id="cRain"></canvas>
+      <div class="data" id="dRain"></div>
+    </div>
+    <div class="card">
+      <div class="kpi">Suelo ADC <span id="soilRaw">0</span> — <span id="soilState">OK</span></div>
+      <canvas id="cSoil"></canvas>
+      <div class="data" id="dSoil"></div>
+    </div>
+    <div class="card">
+      <div class="kpi"><span id="tiltRate">0.00</span>°/h — roll <span id="roll">0</span>°, pitch <span id="pitch">0</span>° — choque: <span id="shock">no</span></div>
+      <canvas id="cTilt"></canvas>
+      <div class="data" id="dTilt"></div>
+    </div>
+    <div class="card">
+      <div class="kpi"><span id="vib">0</span> pulsos — <span id="vibState">OK</span></div>
+      <canvas id="cVib"></canvas>
+      <div class="data" id="dVib"></div>
+    </div>
+  </div>
+
+<script>
+//------------------ Referencias DOM ------------------
+const S=s=>document.querySelector(s);
+const stateEl=S("#state");
+const btnSil=S("#silence");
+const silInfo=S("#silenceLeft");
+const rainPctEl=S("#rainPct"), rainRawEl=S("#rainRaw");
+const soilRawEl=S("#soilRaw"), soilStateEl=S("#soilState");
+const rollEl=S("#roll"), pitchEl=S("#pitch"), tiltRateEl=S("#tiltRate"), shockEl=S("#shock");
+const vibEl=S("#vib"), vibStateEl=S("#vibState");
+const cRain=S("#cRain"), cSoil=S("#cSoil"), cTilt=S("#cTilt"), cVib=S("#cVib");
+const dRain=S("#dRain"), dSoil=S("#dSoil"), dTilt=S("#dTilt"), dVib=S("#dVib");
+
+//------------------ Historial en cliente ------------------
+const HIST_MAX=120; // ~2 minutos a 5 Hz dibujando, pero contenido es lo último recibido
+const hist={rainPct:[], soilRaw:[], vib:[], tiltRate10:[], shock:[]};
+
+//------------------ Control de polling (priorizar /silence) ------------------
+let pollCtl = new AbortController();
+let pollTimer = null;
+
+//------------------ Graficación tipo sparkline ------------------
+function drawSpark(canvas,data,min,max){
+  const d=canvas.getContext("2d"), w=canvas.width=canvas.clientWidth, h=canvas.height=canvas.clientHeight;
+  d.clearRect(0,0,w,h); if(!data.length) return;
+  const n=data.length, dx=w/Math.max(1,n-1);
+  d.beginPath();
+  for(let i=0;i<n;i++){
+    const v=data[i], t=(v-min)/(max-min||1), y=h - t*h, x=i*dx;
+    i?d.lineTo(x,y):d.moveTo(x,y);
+  }
+  d.lineWidth=2; d.strokeStyle="#41d1b6"; d.stroke();
+}
+
+//------------------ Cajas de datos (históricos bajo cada gráfica) ------------------
+function updateDataBox(box, arr, mapFn){
+  const text = mapFn ? arr.map(mapFn).join(", ") : arr.join(", ");
+  box.textContent = text;
+  box.scrollLeft = box.scrollWidth;
+}
+
+//------------------ UI de estado/contador silencio ------------------
+function setBadge(level){
+  const names=["VERDE","AMARILLA","ROJA"], cls=["state-0","state-1","state-2"];
+  stateEl.textContent=names[level]||"—";
+  stateEl.className="badge "+(cls[level]||"state-0");
+}
+function setSil(ms){
+  if(ms>0){ btnSil.disabled=true; silInfo.textContent="Silenciado: "+Math.ceil(ms/1000)+" s"; }
+  else    { btnSil.disabled=false; silInfo.textContent=""; }
+}
+function clampLen(a,max){ while(a.length>max) a.shift(); }
+
+//------------------ Pull periódico del estado ------------------
+async function pullState(){
+  try{
+    const r=await fetch("/state.json",{cache:"no-store", signal: pollCtl.signal});
+    const j=await r.json();
+
+    // Estado global + silencio
+    setBadge(j.alertEff);
+    setSil(j.silenceLeft||0);
+
+    // KPIs instantáneas
+    rainPctEl.textContent = j.rainPct.toFixed(0);
+    rainRawEl.textContent = j.rainRaw;
+    soilRawEl.textContent = j.soilRaw;
+    soilStateEl.textContent= j.soilRisk?"HÚMEDO (RIESGO)":"OK";
+    rollEl.textContent    = j.rollRel.toFixed(1);
+    pitchEl.textContent   = j.pitchRel.toFixed(1);
+    tiltRateEl.textContent= j.tiltRate.toFixed(2);
+    shockEl.textContent   = j.shock?"sí":"no";
+    vibEl.textContent     = j.vibWin;
+    vibStateEl.textContent= j.vibRisk?"ACTIVA":"OK";
+
+    // Históricos en cliente (alimentan gráficas + cajas .data)
+    hist.rainPct.push(Math.round(j.rainPct));
+    hist.soilRaw.push(j.soilRaw);
+    hist.vib.push(j.vibWin);
+    hist.tiltRate10.push(Math.round(j.tiltRate*10));
+    hist.shock.push(j.shock?1:0);
+    clampLen(hist.rainPct,HIST_MAX); clampLen(hist.soilRaw,HIST_MAX);
+    clampLen(hist.vib,HIST_MAX);     clampLen(hist.tiltRate10,HIST_MAX);
+    clampLen(hist.shock,HIST_MAX);
+
+  
+    drawSpark(cRain, hist.rainPct, 0, 100);
+    const minSoil=Math.min(...hist.soilRaw), maxSoil=Math.max(...hist.soilRaw);
+    drawSpark(cSoil, hist.soilRaw, minSoil, maxSoil);
+    drawSpark(cTilt, hist.tiltRate10, 0, Math.max(1,...hist.tiltRate10));
+    drawSpark(cVib,  hist.vib, 0, Math.max(1,...hist.vib));
+
+    // Cajas de históricos 
+    updateDataBox(dRain, hist.rainPct);
+    updateDataBox(dSoil, hist.soilRaw);
+    updateDataBox(dTilt, hist.tiltRate10, v => (v/10).toFixed(1));
+    updateDataBox(dVib,  hist.vib);
+  }catch(e){ /* si fue abort() por prioridad de /silence, está OK */ }
+}
+
+//------------------ Control de ciclo de polling ------------------
+function startPolling(){
+  if(pollTimer) clearInterval(pollTimer);
+  pollCtl = new AbortController();
+  pollTimer = setInterval(pullState, 200); // ~5 Hz
+  pullState();
+}
+function stopPolling(){
+  try{ pollCtl.abort(); }catch(e){}
+  if(pollTimer){ clearInterval(pollTimer); pollTimer=null; }
+}
+
+//------------------ Botón de silencio (prioritario) ------------------
+btnSil.addEventListener("click", async ()=>{
+  // Para priorizar /silence: detén y ABORTA cualquier /state.json en curso
+  stopPolling();
+
+  // Feedback local inmediato
+  setBadge(0);
+  setSil(10000);
+
+  // Disparo del silencio en el firmware (GET para evitar preflight)
+  try{ await fetch("/silence",{method:"GET", cache:"no-store"}); }catch(e){}
+
+  // Reanuda polling tras breve margen
+  setTimeout(startPolling, 120);
+});
+
+// Arranque del polling
+startPolling();
+</script>
+</body></html>
+)HTML";
+
+//=============================================================================
+// 4) HANDLERS HTTP (dashboard, estado, silencio)
+//=============================================================================
+
+void handleRoot(){
+  // Sirve el HTML del dashboard. Se usa CONTENT_LENGTH_UNKNOWN para stream.
+  server.setContentLength(CONTENT_LENGTH_UNKNOWN);
+  server.send(200, "text/html; charset=utf-8", "");
+  server.sendContent_P(INDEX_HTML);
+  server.sendContent("");
+}
+
+void handleState(){
+  // Entrega el último snapshot JSON generado por el loop (bajo carga es estable).
+  server.sendHeader("Cache-Control","no-store");
+  server.sendHeader("Connection","close");
+  if(!lastStateJson.length()){
+    server.send(200, "application/json; charset=utf-8", "{\"ts\":0}");
+    return;
+  }
+  server.send(200, "application/json; charset=utf-8", lastStateJson);
+}
+
+void handleSilence(){
+  // Silencio prioritario: fija ventana 10 s y actúa en HARDWARE al instante.
+  const unsigned long ms=10000UL;
+  silenceUntil = millis() + ms;
+
+  // Efecto visible/sonoro inmediato: SOLO VERDE + buzzer OFF
+  buzzerOn=false; BUZZER_OFF();
+  digitalWrite(PIN_LED_RED,LOW);
+  digitalWrite(PIN_LED_YELLOW,LOW);
+  digitalWrite(PIN_LED_GREEN,HIGH);
+
+  // Respuesta mínima y cierre de conexión (latencia baja)
+  server.sendHeader("Cache-Control","no-store");
+  server.sendHeader("Connection","close");
+  server.send(204); // No Content
+}
+//===================== OLED =====================//
+  void drawOLED(uint8_t alertEff, float rainPct, int soilRaw, float rollRel, float pitchRel, float tiltRate, uint32_t vibWin, bool shock){
+    oled.clearBuffer(); oled.setFont(u8g2_font_6x12_tf);
+    const char* st=(alertEff==2?"ROJA":(alertEff==1?"AMARILLA":"VERDE"));
+    oled.setCursor(0,12); oled.print("Estado: "); oled.print(st);
+    oled.setCursor(0,24); oled.print("Lluvia: "); oled.print((int)rainPct); oled.print("%");
+    oled.setCursor(0,36); oled.print("Suelo ADC: "); oled.print(soilRaw);
+    oled.setCursor(0,48); oled.print("Tilt r/p: "); oled.print(rollRel,1); oled.print("/"); oled.print(pitchRel,1); oled.print(" deg");
+    oled.setCursor(0,60); oled.print("Rate: "); oled.print(tiltRate,2); oled.print("°/h  V:"); oled.print((unsigned long)vibWin);
+    if(shock){ oled.drawBox(120,2,6,6); }
+    oled.sendBuffer();
+}
+
+
+//=============================================================================
+// 5) SETUP: pines, IMU, OLED, promedios, timer, WiFi, rutas web
+//=============================================================================
+
+void setup(){
+  Serial.begin(115200); delay(150);
+
+  //--- GPIO básicos -----------------------------------------------------------
+  analogReadResolution(12);
+  pinMode(PIN_LED_RED,OUTPUT); pinMode(PIN_LED_YELLOW,OUTPUT); pinMode(PIN_LED_GREEN,OUTPUT);
+  pinMode(PIN_BUZZER,OUTPUT); BUZZER_OFF();
+  pinMode(PIN_VIB_DO, INPUT_PULLDOWN);
+  attachInterrupt(digitalPinToInterrupt(PIN_VIB_DO), vibISR, RISING);
+
+  //--- IMU ---------------------------------------
+  Wire.begin(21,22);
+  Wire.setClock(400000);
+  if (mpu.begin(0x68, &Wire) || mpu.begin(0x69, &Wire)) {
+    mpu.setAccelerometerRange(MPU6050_RANGE_4_G);
+    mpu.setGyroRange(MPU6050_RANGE_250_DEG);
+    mpu.setFilterBandwidth(MPU6050_BAND_5_HZ);
+    calibrateIMU();
+  } else {
+    Serial.println("IMU no detectada (0x68/0x69). Continuo sin IMU.");
+  }
+
+  //--- OLED: mensaje de inicio ------------------------------------------------
+  oled.begin();
+  oled.clearBuffer();
+  oled.setFont(u8g2_font_6x10_tf);
+  oled.drawStr(0, 12, "Sistema iniciado...");
+  oled.sendBuffer();
+
+  //--- Promedios móviles ------------------------------------------------------
+  rainAvg.begin(); soilAvg.begin();
+
+  //--- Timer de muestreo 20 Hz (ISR mínima -> flag) ---------------------------
+  #ifndef ESP_ARDUINO_VERSION_MAJOR
+    #define ESP_ARDUINO_VERSION_MAJOR 2
+  #endif
+  #if (ESP_ARDUINO_VERSION_MAJOR >= 3)
+    sampleTimer = timerBegin(1000000);               // 1 MHz
+    timerAttachInterrupt(sampleTimer, &onSampleTimer);
+    timerAlarm(sampleTimer, 50000, true, 0);         // 50,000 us = 20 Hz
+    timerStart(sampleTimer);
+  #else
+    sampleTimer = timerBegin(0, 80, true);           // 80 MHz/80 = 1 MHz
+    timerAttachInterrupt(sampleTimer, &onSampleTimer, true);
+    timerAlarmWrite(sampleTimer, 50000, true);       // 50,000 ticks
+    timerAlarmEnable(sampleTimer);
+  #endif
+
+  //--- WiFi STA ---------------------------------------------------------------
+  WiFi.mode(WIFI_STA);
+  WiFi.begin(WIFI_SSID, WIFI_PASS);
+
+  //--- Rutas web --------------------------------------------------------------
+  server.on("/",           HTTP_GET, handleRoot);
+  server.on("/state.json", HTTP_GET, handleState);
+  server.on("/silence",    HTTP_GET, handleSilence);
+  server.begin();
+
+  Serial.println("Listo: / (dashboard), /state.json (estado), /silence (silencio).");
+
+  //====================== Timer MQTT (1 Hz) ======================//
+  // (BLOQUE AÑADIDO) Timer HW independiente para agenda de publicación
+  #ifndef ESP_ARDUINO_VERSION_MAJOR
+    #define ESP_ARDUINO_VERSION_MAJOR 2
+  #endif
+  #if (ESP_ARDUINO_VERSION_MAJOR >= 3)
+    mqttTimer = timerBegin(1000000);           // base 1 MHz
+    timerAttachInterrupt(mqttTimer, &onMqttTimer);
+    timerAlarm(mqttTimer, 1000000, true, 0);   // 1,000,000 us = 1 Hz
+    timerStart(mqttTimer);
+  #else
+    mqttTimer = timerBegin(1, 80, true);       // usa otro timer HW (no el 0)
+    timerAttachInterrupt(mqttTimer, &onMqttTimer, true);
+    timerAlarmWrite(mqttTimer, 1000000, true); // 1 Hz
+    timerAlarmEnable(mqttTimer);
+  #endif
+  //====================== FIN Timer MQTT =========================//
+}
+
+//=============================================================================
+// 6) LOOP: atender HTTP, muestrear sensores, calcular riesgos, actuar salidas,
+//          emitir snapshot JSON y refrescar OLED
+//=============================================================================
+
+void loop(){
+  // Atiende HTTP frecuentemente: baja latencia para /silence
+  server.handleClient();
+
+  //====================== MQTT keepalive =========================//
+  // (BLOQUE AÑADIDO) Mantener conexión MQTT viva y no bloqueante
+  ensureMqtt();
+  //====================== FIN MQTT keepalive =====================//
+
+  // Recalibración manual (opcional) por Serial
+  if(Serial.available()){
+    char ch=Serial.read();
+    if(ch=='c'||ch=='C'){ calibrateIMU(); }
+  }
+
+  //--- Disparo de muestreo por flag de ISR -----------------------------------
+  bool doSample=false; if(sampleFlag){ sampleFlag=false; doSample=true; }
+  if(doSample){
+    // ADC (rápido)
+    rainRaw=analogRead(PIN_RAIN_AO);
+    soilRaw=analogRead(PIN_SOIL_AO);
+    rainAvgVal=rainAvg.reading(rainRaw);
+    soilAvgVal=soilAvg.reading(soilRaw);
+
+    // IMU
+    static bool imuChecked=false, imuOkCached=false;
+    if(!imuChecked){
+      sensors_event_t a,g,t; imuOkCached = mpu.getEvent(&a,&g,&t);
+      imuChecked=true;
+    }
+    if(imuOkCached){ mpu.getEvent(&lastA,&lastG,&lastT); }
+    else{
+      lastA.acceleration.x=0; lastA.acceleration.y=0; lastA.acceleration.z=9.80665f;
+      lastG.gyro.x=lastG.gyro.y=lastG.gyro.z=0; lastT.temperature=25.0f;
+    }
+  }
+
+  // Espera primera muestra válida
+  static bool haveSample=false; if(doSample) haveSample=true; if(!haveSample){ yield(); return; }
+
+  //--- Cálculo de roll/pitch relativos al baseline ---------------------------
+  float rollAbs,pitchAbs; computeAngles(lastA,rollAbs,pitchAbs);
+  float rollRel=rollAbs-ROLL_OFFS, pitchRel=pitchAbs-PITCH_OFFS;
+
+  //--- Tasa robusta (EMA + ventana) ------------------------------------------
+  unsigned long nowMs=millis();
+  if(!emaInit){
+    emaRoll=rollRel; emaPitch=pitchRel; emaInit=true;
+    lastEmaMs=nowMs; lastRateWinTick=nowMs;
+    lastEmaRoll=emaRoll; lastEmaPitch=emaPitch; g_tiltRateDegPerHour=0.0f;
+  }else{
+    float dt_ms=(float)(nowMs-lastEmaMs); if(dt_ms<0) dt_ms=0;
+    float alpha=1.0f-expf(-dt_ms/EMA_TAU_MS); if(alpha<0)alpha=0; if(alpha>1)alpha=1;
+    emaRoll += alpha*(rollRel-emaRoll); emaPitch += alpha*(pitchRel-emaPitch); lastEmaMs=nowMs;
+    if(nowMs-lastRateWinTick>=RATE_WIN_MS){
+      float dR=fabsf(emaRoll-lastEmaRoll), dP=fabsf(emaPitch-lastEmaPitch);
+      float dAng = dR>dP?dR:dP; if(dAng<ANGLE_DEADBAND_DEG) dAng=0;
+      float win_s=(nowMs-lastRateWinTick)/1000.0f; if(win_s<0.001f) win_s=0.001f;
+      g_tiltRateDegPerHour=(dAng/win_s)*3600.0f;
+      lastRateWinTick=nowMs; lastEmaRoll=emaRoll; lastEmaPitch=emaPitch;
+    }
+  }
+
+  //--- Choque (desviación de 1g) ---------------------------------------------
+  float amag = sqrtf(lastA.acceleration.x*lastA.acceleration.x +
+                     lastA.acceleration.y*lastA.acceleration.y +
+                     lastA.acceleration.z*lastA.acceleration.z);
+  bool shock=(fabsf(amag-9.80665f) > (SHOCK_G_THRESH*9.80665f));
+
+  //--- Lluvia (modo binario o intensidad %) ----------------------------------
+  bool rainRisk=false; float rainPct=0.0f;
+  if(RAIN_MODE_BINARY){
+    bool rainWetNow=(rainAvgVal<RAIN_WET_ADC_THRESH); static unsigned long rainSince=0;
+    if(rainWetNow){ if(!rainSince) rainSince=nowMs; } else rainSince=0;
+    rainRisk=(rainSince && nowMs-rainSince>=RAIN_HOLD_MS); rainPct=rainWetNow?100.0f:0.0f;
+  }else{
+    rainPct=mapWetPercentFromADC((int)rainAvgVal, RAIN_ADC_DRY, RAIN_ADC_WET);
+    const float RAIN_RISK_PERCENT=70.0f; static unsigned long rainHighSince=0;
+    bool highNow=(rainPct>=RAIN_RISK_PERCENT);
+    if(highNow){ if(!rainHighSince) rainHighSince=nowMs; } else rainHighSince=0;
+    rainRisk=(rainHighSince && nowMs-rainHighSince>=RAIN_HOLD_MS);
+  }
+
+  //--- Suelo ------------------------------------------------------------------
+  static unsigned long soilWetSinceLocal=0;
+  bool soilWetNow=(SOIL_SENSOR_TYPE==CAPACITIVE)?(soilAvgVal<SOIL_WET_ADC_CAP):(soilAvgVal>SOIL_WET_ADC_RES);
+  if(soilWetNow){ if(!soilWetSinceLocal) soilWetSinceLocal=nowMs; } else soilWetSinceLocal=0;
+  bool soilRisk=(soilWetSinceLocal && nowMs-soilWetSinceLocal>=SOIL_HOLD_MS);
+
+  //--- Vibración (ventanas) ---------------------------------------------------
+  static unsigned long lastVibSnapshotMs=0, vibActiveSince=0; static uint32_t lastVibPulseSnapshot=0;
+  if(nowMs-lastVibSnapshotMs>=VIB_WINDOW_MS){
+    uint32_t pulses=vibPulses-lastVibPulseSnapshot; lastVibPulseSnapshot=vibPulses; lastVibSnapshotMs=nowMs;
+    if(pulses>=VIB_PULSES_RISK) vibActiveSince=nowMs; cur_vibLastWin=pulses;
+  }
+  bool vibRisk=(vibActiveSince && nowMs-vibActiveSince<=VIB_HOLD_MS);
+
+  //--- Riesgo total -> nivel de alerta crudo ---------------------------------
+  bool tiltRisk = (fabsf(rollRel)>=TILT_ABS_DEG_THRESH) ||
+                  (fabsf(pitchRel)>=TILT_ABS_DEG_THRESH) ||
+                  (g_tiltRateDegPerHour>=TILT_RATE_DEG_PER_H) ||
+                  shock;
+
+  uint8_t riskCount=(rainRisk?1:0)+(soilRisk?1:0)+(vibRisk?1:0)+(tiltRisk?1:0);
+  bool red=(riskCount>=3), yellow=(!red && riskCount==2), green=(!red && !yellow);
+  uint8_t alert = red?2:(yellow?1:0);
+
+  //--- Publicación de valores actuales (para /state.json) --------------------
+  cur_rainRaw=rainRaw; cur_soilRaw=soilRaw; cur_rainPct=rainPct;
+  cur_rollRel=rollRel; cur_pitchRel=pitchRel; cur_tiltRate=g_tiltRateDegPerHour;
+  cur_shock=shock; cur_rainRisk=rainRisk; cur_soilRisk=soilRisk; cur_vibRisk=vibRisk; cur_tiltRisk=tiltRisk; cur_alert=alert;
+
+  //--- Salidas físicas (respetan silencio) -----------------------------------
+  bool silenced = wrapAfter(silenceUntil);
+  if(silenced){
+    // Solo VERDE y buzzer OFF durante la ventana
+    digitalWrite(PIN_LED_RED,LOW); digitalWrite(PIN_LED_YELLOW,LOW); digitalWrite(PIN_LED_GREEN,HIGH);
+    buzzerOn=false; BUZZER_OFF();
+  }else{
+    if(red){
+      digitalWrite(PIN_LED_RED,HIGH); digitalWrite(PIN_LED_YELLOW,LOW); digitalWrite(PIN_LED_GREEN,LOW);
+      if(millis()-lastBuzzToggle>=BUZZ_PERIOD_MS){
+        lastBuzzToggle=millis(); buzzerOn=!buzzerOn;
+        if(buzzerOn) BUZZER_ON(); else BUZZER_OFF();
+      }
+    }else if(yellow){
+      digitalWrite(PIN_LED_RED,LOW); digitalWrite(PIN_LED_YELLOW,HIGH); digitalWrite(PIN_LED_GREEN,LOW);
+      buzzerOn=false; BUZZER_OFF();
+    }else{
+      digitalWrite(PIN_LED_RED,LOW); digitalWrite(PIN_LED_YELLOW,LOW); digitalWrite(PIN_LED_GREEN,HIGH);
+      buzzerOn=false; BUZZER_OFF();
+    }
+  }
+
+  //--- Snapshot JSON ligero para /state.json (~5 Hz) -------------------------
+  if(millis()-lastStateMs>=STATE_PERIOD_MS){
+    lastStateMs=millis();
+    unsigned long now=millis();
+    unsigned long silLeft = silenced? (silenceUntil-now):0;
+    uint8_t alertEff      = silenced? 0 : cur_alert;
+
+    String j; j.reserve(180);
+    j += F("{\"ts\":"); j += String(now); // se mantiene en JSON 
+    j += F(",\"alertEff\":"); j += String(alertEff);
+    j += F(",\"silenceLeft\":"); j += String(silLeft);
+    j += F(",\"rainPct\":"); j += String(cur_rainPct,1);
+    j += F(",\"rainRaw\":"); j += String(cur_rainRaw);
+    j += F(",\"soilRaw\":"); j += String(cur_soilRaw);
+    j += F(",\"rollRel\":"); j += String(cur_rollRel,2);
+    j += F(",\"pitchRel\":"); j += String(cur_pitchRel,2);
+    j += F(",\"tiltRate\":"); j += String(cur_tiltRate,2);
+    j += F(",\"shock\":"); j += (cur_shock?"true":"false");
+    j += F(",\"vibWin\":"); j += String((unsigned long)cur_vibLastWin);
+    j += F(",\"rainRisk\":"); j += (cur_rainRisk?"true":"false");
+    j += F(",\"soilRisk\":"); j += (cur_soilRisk?"true":"false");
+    j += F(",\"vibRisk\":"); j += (cur_vibRisk?"true":"false");
+    j += F(",\"tiltRisk\":"); j += (cur_tiltRisk?"true":"false");
+    j += F("}");
+    lastStateJson=j;
+  }
+
+  //====================== Publicación MQTT =======================//
+  // Publica el último snapshot a 1 Hz cuando la ISR levantó flag
+  if(mqttFlag){
+    mqttFlag = false; // consumir la flag
+    if(mqttClient.connected()){
+      const char* payload = lastStateJson.length() ? lastStateJson.c_str() : "{}";
+      mqttClient.publish(MQTT_TOPIC_STATE, payload);
+    }
+  }
+  //====================== FIN Publicación MQTT ===================//
+
+  //--- OLED (cadencia moderada) ----------------------------------------------
+  static unsigned long lastOledMs=0;
+  if(millis()-lastOledMs>=600){
+    lastOledMs=millis();
+    uint8_t alertEff = wrapAfter(silenceUntil)? 0 : cur_alert;
+    drawOLED(alertEff, cur_rainPct, cur_soilRaw, cur_rollRel, cur_pitchRel, cur_tiltRate, cur_vibLastWin, cur_shock);
+  }
+
+  // Tiempo al servidor (ayuda a dar prioridad a /silence)
+  server.handleClient();
+  yield();
+}
+
 ```
 
+## Variables globales
+
+```
+# Ubidots (Industrial + TLS)
+UBI_HOST=industrial.api.ubidots.com
+UBI_PORT=8883
+UBI_TOKEN=[...]
+UBI_DEVICE=esp32_desliz
+UBI_QOS=1
+
+# Local
+LOCAL_HOST=localhost
+LOCAL_PORT=1883
+LOCAL_USER=admin
+LOCAL_PASS=admin
+LOCAL_TOPIC=deslizamientos/state
+LOCAL_QOS=1
+
+# SQLite / envío
+DB_PATH=/var/lib/ubibridge/ubibridge.db
+BATCH_SIZE=1
+SEND_INTERVAL=0.2
+
+# OpenAI
+OPENAI_API_KEY=[...]
+OPENAI_MODEL=gpt-4o-mini
+RECO_EVERY_SECONDS=15
+RECO_MIN_ALERT=1
+
+```
+
+## Script de Python (documentado por IA)
+
+```py
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""ubibridge_documentado
+
+Puente (bridge) entre un broker MQTT local y Ubidots con:
+- Buffer persistente en SQLite para tolerancia a desconexiones.
+- Mapeo de payloads JSON entrantes (del tópico local) al formato Ubidots.
+- Envío inmediato y por lotes (reintentos) hacia Ubidots.
+- Generación opcional de recomendaciones vía OpenAI según el nivel de alerta.
+
+Configuración por variables de entorno (pensado para /etc/default/ubibridge):
+    # --- Broker MQTT local ---
+    LOCAL_HOST, LOCAL_PORT, LOCAL_USER, LOCAL_PASS, LOCAL_TOPIC, LOCAL_QOS
+
+    # --- Ubidots MQTT ---
+    UBI_HOST, UBI_PORT, UBI_TOKEN, UBI_DEVICE, UBI_QOS
+
+    # --- SQLite ---
+    DB_PATH, BATCH_SIZE, SEND_INTERVAL
+
+    # --- OpenAI / Recomendaciones ---
+    OPENAI_API_KEY, OPENAI_MODEL, RECO_EVERY_SECONDS, RECO_MIN_ALERT
+
+Variables en Ubidots usadas para recomendaciones:
+    UBI_VAR_RECO_TEXT (context: text, level, actions)
+    UBI_VAR_RECO_LEVEL (numérico 0/1/2)
+
+Requisitos:
+    - paho-mqtt
+    - openai (SDK oficial)
+
+Ejemplo rápido de ejecución:
+    $ export UBI_TOKEN="..."
+    $ python3 ubibridge_documentado.py
+
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import signal
+import sqlite3
+import ssl
+import time
+import threading
+from typing import Any, Dict, Optional
+
+import paho.mqtt.client as mqtt
+from openai import OpenAI
+
+# =============================================================================
+# CONFIG (desde variables de entorno /etc/default/ubibridge)
+# =============================================================================
+
+# --- Broker MQTT local ---
+LOCAL_HOST: str = os.getenv("LOCAL_HOST", "localhost")
+LOCAL_PORT: int = int(os.getenv("LOCAL_PORT", "1883"))
+LOCAL_USER: str = os.getenv("LOCAL_USER", "admin")
+LOCAL_PASS: str = os.getenv("LOCAL_PASS", "admin")
+LOCAL_TOPIC: str = os.getenv("LOCAL_TOPIC", "deslizamientos/state")
+LOCAL_QOS: int = int(os.getenv("LOCAL_QOS", "1"))
+
+# --- Ubidots MQTT ---
+UBI_HOST: str = os.getenv("UBI_HOST", "industrial.api.ubidots.com")
+UBI_PORT: int = int(os.getenv("UBI_PORT", "8883"))  # 8883 si usas TLS
+UBI_TOKEN: str = os.getenv("UBI_TOKEN", "")
+UBI_DEVICE: str = os.getenv("UBI_DEVICE", "esp32_desliz")
+UBI_TOPIC: str = f"/v1.6/devices/{UBI_DEVICE}"
+UBI_QOS: int = int(os.getenv("UBI_QOS", "1"))
+
+# --- SQLite ---
+DB_PATH: str = os.getenv("DB_PATH", "/var/lib/ubibridge/ubibridge.db")
+BATCH_SIZE: int = int(os.getenv("BATCH_SIZE", "1"))
+SEND_INTERVAL: float = float(os.getenv("SEND_INTERVAL", "0.2"))
+
+# --- OpenAI / Recomendaciones ---
+OPENAI_API_KEY: str = os.getenv("OPENAI_API_KEY", "")
+OPENAI_MODEL: str = os.getenv("OPENAI_MODEL", "gpt-4o-mini")
+RECO_EVERY_SECONDS: float = float(os.getenv("RECO_EVERY_SECONDS", "15"))
+RECO_MIN_ALERT: int = int(os.getenv("RECO_MIN_ALERT", "1"))  # 0=siempre,1=amarilla/rojo,2=solo rojo
+
+# Variables en Ubidots para recomendaciones
+UBI_VAR_RECO_TEXT: str = "recommendation"  # value=1 + context {text,level,actions}
+UBI_VAR_RECO_LEVEL: str = "rec_level"       # 0/1/2
+
+# =============================================================================
+# INICIALIZACIÓN
+# =============================================================================
+# Crea el directorio del archivo SQLite si no existe
+os.makedirs(os.path.dirname(DB_PATH), exist_ok=True)
+
+# Conexión SQLite y tabla de buffer
+conn = sqlite3.connect(DB_PATH, check_same_thread=False)
+cur = conn.cursor()
+cur.execute(
+    """
+    CREATE TABLE IF NOT EXISTS readings (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      ts_ms INTEGER NOT NULL,
+      payload TEXT NOT NULL,
+      sent INTEGER NOT NULL DEFAULT 0
+    );
+    """
+)
+conn.commit()
+
+# Señalización y estado global mínimo
+stop_event = threading.Event()
+last_reco_ts: float = 0.0
+last_sent_level: Optional[int] = None
+
+# Cliente OpenAI opcional (solo si hay API key)
+oai: Optional[OpenAI] = OpenAI(api_key=OPENAI_API_KEY) if OPENAI_API_KEY else None
+
+# =============================================================================
+# MQTT: Ubidots (salida)
+# =============================================================================
+ubi_connected: bool = False
+
+
+def on_ubi_connect(client: mqtt.Client, userdata: Any, flags: Dict[str, Any], rc: int) -> None:
+    """Callback de conexión a Ubidots.
+
+    Marca el estado global `ubi_connected` para permitir envíos inmediatos y por lote.
+    """
+    global ubi_connected
+    ubi_connected = (rc == 0)
+    print("[ubi] conectado" if ubi_connected else f"[ubi] rc={rc}")
+
+
+def on_ubi_disconnect(client: mqtt.Client, userdata: Any, rc: int) -> None:
+    """Callback de desconexión del broker de Ubidots."""
+    global ubi_connected
+    ubi_connected = False
+    print(f"[ubi] desconectado rc={rc}")
+
+
+# Cliente Ubidots (salida)
+ubi = mqtt.Client(client_id="ubibridge-ubi")
+ubi.username_pw_set(UBI_TOKEN, "")
+if UBI_PORT == 8883:
+    # TLS estricto: valida el certificado del servidor (recomendado en producción)
+    ubi.tls_set(cert_reqs=ssl.CERT_REQUIRED)
+    ubi.tls_insecure_set(False)
+ubi.on_connect = on_ubi_connect
+ubi.on_disconnect = on_ubi_disconnect
+
+# =============================================================================
+# Mapper a Ubidots (SIN timestamp -> usa hora del servidor Ubidots)
+# =============================================================================
+
+def to_ubidots_payload(raw_json: str) -> str:
+    """Convierte el JSON crudo del sensor/edge al formato esperado por Ubidots.
+
+    - Elimina el timestamp cliente (Ubidots usará su hora de servidor).
+    - Convierte booleanos a 0/1.
+    - Incluye el estado completo original dentro de `state.context` para trazabilidad.
+
+    Args:
+        raw_json: Cadena JSON con las claves de telemetría originales.
+
+    Returns:
+        Cadena JSON mapeada al formato Ubidots.
+    """
+    j = json.loads(raw_json)
+    out: Dict[str, Dict[str, Any]] = {}
+
+    mapping = {
+        "alertEff": "alert",
+        "rainPct": "rain_pct",
+        "rainRaw": "rain_raw",
+        "soilRaw": "soil_raw",
+        "rollRel": "roll_deg",
+        "pitchRel": "pitch_deg",
+        "tiltRate": "tilt_rate_dph",
+        "shock": "shock",
+        "vibWin": "vib_count",
+        "rainRisk": "rain_risk",
+        "soilRisk": "soil_risk",
+        "vibRisk": "vib_risk",
+        "tiltRisk": "tilt_risk",
+    }
+
+    for k, lbl in mapping.items():
+        if k in j:
+            val = j[k]
+            if isinstance(val, bool):
+                val = 1 if val else 0
+            out[lbl] = {"value": val}
+
+    # Variable "state" auxiliar para adjuntar todo el contexto original
+    out["state"] = {"value": 1, "context": j}
+    return json.dumps(out)
+
+
+# =============================================================================
+# MQTT: Local (entrada)
+# =============================================================================
+
+def try_publish_immediate(raw: str) -> bool:
+    """Intenta publicar inmediatamente a Ubidots si hay conexión.
+
+    Esto reduce la latencia cuando el broker remoto está disponible.
+    Si falla o no hay conexión, la fila queda en SQLite para reintento.
+    """
+    if not ubi_connected:
+        return False
+    payload = to_ubidots_payload(raw)
+    res = ubi.publish(UBI_TOPIC, payload, qos=UBI_QOS, retain=False)
+    return res.rc == mqtt.MQTT_ERR_SUCCESS
+
+
+def on_local_connect(client: mqtt.Client, userdata: Any, flags: Dict[str, Any], rc: int) -> None:
+    """Suscribe el cliente local al tópico de entrada tras conectar."""
+    if rc == 0:
+        print("[local] conectado")
+        client.subscribe(LOCAL_TOPIC, LOCAL_QOS)
+    else:
+        print(f"[local] rc={rc}")
+
+
+def on_local_message(client: mqtt.Client, userdata: Any, msg: mqtt.MQTTMessage) -> None:
+    """Procesa mensajes del broker local:
+    - Inserta en SQLite (buffer persistente).
+    - Intenta envío inmediato a Ubidots.
+    - Dispara recomendaciones (debounce por tiempo y por nivel).
+    """
+    global last_reco_ts, last_sent_level
+    try:
+        raw = msg.payload.decode("utf-8")
+        j = json.loads(raw)
+
+        # Usa ts del mensaje si viene; si no, timestamp actual (ms)
+        ts_ms = int(j.get("ts", int(time.time() * 1000)))
+        cur.execute(
+            "INSERT INTO readings (ts_ms, payload, sent) VALUES (?,?,0)",
+            (ts_ms, raw),
+        )
+        rowid = cur.lastrowid
+        conn.commit()
+
+        # Envío inmediato si hay conexión con Ubidots
+        if try_publish_immediate(raw):
+            cur.execute("UPDATE readings SET sent=1 WHERE id=?", (rowid,))
+            conn.commit()
+
+        # Lógica de disparo de recomendaciones
+        try:
+            cur_alert = int(j.get("alertEff", j.get("alert", 0)))
+            now = time.time()
+
+            # Debounce temporal + umbral de nivel
+            should = (cur_alert >= RECO_MIN_ALERT) and (
+                (now - last_reco_ts) >= RECO_EVERY_SECONDS
+            )
+
+            # Si aumenta el nivel respecto al último enviado, forzar envío
+            if last_sent_level is None or cur_alert > last_sent_level:
+                should = True
+
+            if should:
+                rec = fetch_recommendation_from_gpt(j)
+                if rec:
+                    publish_recommendation_to_ubidots(rec)
+                    last_reco_ts = now
+                    last_sent_level = cur_alert
+        except Exception as e:  # noqa: BLE001 (captura controlada para robustez)
+            print(f"[reco] error trigger: {e}")
+
+    except Exception as e:  # noqa: BLE001
+        print(f"[local] error al procesar mensaje: {e}")
+
+
+# Cliente local (entrada)
+local = mqtt.Client(client_id="ubibridge-local")
+if LOCAL_USER or LOCAL_PASS:
+    local.username_pw_set(LOCAL_USER, LOCAL_PASS)
+local.on_connect = on_local_connect
+local.on_message = on_local_message
+
+# =============================================================================
+# Sender (DB -> Ubidots)
+# =============================================================================
+
+def sender_loop() -> None:
+    """Hilo de reenvío: toma filas no enviadas y las publica en Ubidots.
+
+    - Respeta `BATCH_SIZE` y `SEND_INTERVAL`.
+    - Mantiene el orden (id ASC) como heurística de FIFO.
+    - En caso de fallo de publish, rompe el lote para reintentar luego.
+    """
+    while not stop_event.is_set():
+        try:
+            if not ubi_connected:
+                time.sleep(0.5)
+                continue
+
+            cur.execute(
+                "SELECT id, payload FROM readings WHERE sent=0 ORDER BY id ASC LIMIT ?",
+                (BATCH_SIZE,),
+            )
+            rows = cur.fetchall()
+            if not rows:
+                time.sleep(SEND_INTERVAL)
+                continue
+
+            for _id, raw in rows:
+                payload = to_ubidots_payload(raw)
+                res = ubi.publish(UBI_TOPIC, payload, qos=UBI_QOS, retain=False)
+                if res.rc == mqtt.MQTT_ERR_SUCCESS:
+                    cur.execute("UPDATE readings SET sent=1 WHERE id=?", (_id,))
+                    conn.commit()
+                else:
+                    print(f"[ubi] fallo publish id={_id} rc={res.rc}")
+                    time.sleep(0.5)
+                    break  # Sal del bucle del lote y reintenta más tarde
+
+        except Exception as e:  # noqa: BLE001
+            print(f"[ubi] sender error: {e}")
+            time.sleep(1.0)
+
+
+# =============================================================================
+# Recomendaciones (OpenAI)
+# =============================================================================
+
+def build_recommendation_prompt(state: Dict[str, Any]) -> str:
+    """Construye el prompt (en español) para el modelo de OpenAI.
+
+    El modelo debe responder **solo JSON** con "level", "text" y "actions".
+    """
+    alert = state.get("alertEff", state.get("alert", 0))
+    rainpct = state.get("rainPct", 0)
+    soilraw = state.get("soilRaw", 0)
+    tilt_dph = state.get("tiltRate", 0)
+    vib = state.get("vibWin", 0)
+    shock = state.get("shock", False)
+    risks = {
+        "lluvia": bool(state.get("rainRisk", False)),
+        "suelo": bool(state.get("soilRisk", False)),
+        "vibra": bool(state.get("vibRisk", False)),
+        "inclin": bool(state.get("tiltRisk", False)),
+    }
+    text = f"""Eres un sistema de soporte operacional para deslizamientos.
+Habla en español, claro y conciso.
+
+Datos:
+- Alerta: {alert}
+- Lluvia: {float(rainpct):.1f}%
+- Suelo ADC: {soilraw}
+- Tasa inclinación: {float(tilt_dph):.2f} °/h
+- Vibración: {vib}
+- Choque: {"sí" if shock else "no"}
+- Riesgos: {", ".join([k for k, v in risks.items() if v]) or "ninguno"}
+
+Responde SOLO JSON:
+{{
+  "level": 0|1|2,
+  "text": "recomendación corta (<=300 chars)",
+  "actions": ["acción 1", "acción 2", "acción 3"]
+}}
+"""
+    return text
+
+
+def fetch_recommendation_from_gpt(state: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Invoca OpenAI para obtener una recomendación estructurada.
+
+    Robustez:
+    - Si el modelo devuelve texto extra, intenta extraer el primer bloque JSON con regex.
+    - Normaliza el rango de `level` a 0..2 y asegura que `actions` sea lista.
+    """
+    if not oai:
+        return None
+
+    prompt = build_recommendation_prompt(state)
+    try:
+        resp = oai.chat.completions.create(
+            model=OPENAI_MODEL,
+            messages=[
+                {
+                    "role": "system",
+                    "content": "Eres un asistente experto en gestión del riesgo por deslizamientos.",
+                },
+                {"role": "user", "content": prompt},
+            ],
+            temperature=0.2,
+            max_tokens=300,
+        )
+        content = resp.choices[0].message.content
+
+        try:
+            rec = json.loads(content)
+        except Exception:
+            m = re.search(r"\{.*\}", content, re.S)
+            rec = json.loads(m.group(0)) if m else None
+
+        if not rec or "text" not in rec:
+            return None
+
+        level = max(0, min(2, int(rec.get("level", 0))))
+        text_val = str(rec.get("text", "")).strip()
+        actions = rec.get("actions", [])
+        if not isinstance(actions, list):
+            actions = []
+
+        return {"level": level, "text": text_val, "actions": actions}
+
+    except Exception as e:  # noqa: BLE001
+        print(f"[reco] error OpenAI SDK: {e}")
+        return None
+
+
+def publish_recommendation_to_ubidots(rec: Dict[str, Any]) -> None:
+    """Publica la recomendación en dos variables de Ubidots:
+    - `rec_level`: valor numérico 0/1/2.
+    - `recommendation`: value=1 con context {text, level, actions}.
+    """
+    if not rec:
+        return
+
+    ctx = {
+        "text": rec.get("text", ""),
+        "level": int(rec.get("level", 0)),
+        "actions": rec.get("actions", []),
+    }
+
+    payload = json.dumps(
+        {
+            UBI_VAR_RECO_LEVEL: {"value": int(rec["level"])},
+            UBI_VAR_RECO_TEXT: {"value": 1, "context": ctx},
+        }
+    )
+
+    res = ubi.publish(UBI_TOPIC, payload, qos=UBI_QOS, retain=False)
+    if res.rc != mqtt.MQTT_ERR_SUCCESS:
+        print(f"[ubi] fallo publish reco rc={res.rc}")
+
+
+# =============================================================================
+# Señales / Main
+# =============================================================================
+
+def handle_sig(signum: int, frame: Any) -> None:  # noqa: D401 (callback)
+    """Manejador de SIGTERM/SIGINT que detiene bucles y cierra recursos."""
+    stop_event.set()
+    try:
+        local.disconnect()
+    except Exception:
+        pass
+    try:
+        ubi.disconnect()
+    except Exception:
+        pass
+
+
+def main() -> None:
+    """Arranca clientes MQTT, lanza el hilo de envío y espera señal de parada."""
+    # Registrar señales de parada limpia
+    signal.signal(signal.SIGTERM, handle_sig)
+    signal.signal(signal.SIGINT, handle_sig)
+
+    # Conexiones asíncronas
+    local.connect_async(LOCAL_HOST, LOCAL_PORT, keepalive=30)
+    ubi.connect_async(UBI_HOST, UBI_PORT, keepalive=30)
+
+    # Loops de red en hilos propios de paho
+    local.loop_start()
+    ubi.loop_start()
+
+    # Hilo del remitente (DB -> Ubidots)
+    t = threading.Thread(target=sender_loop, daemon=True)
+    t.start()
+
+    # Bucle principal inactivo (espera señal)
+    while not stop_event.is_set():
+        time.sleep(0.5)
+
+    # Apagado ordenado
+    t.join(timeout=2.0)
+    local.loop_stop()
+    ubi.loop_stop()
+    conn.close()
+
+
+if __name__ == "__main__":
+    main()
+
+
+```
 ## UML
 
 ![Derrumbes UML](https://github.com/user-attachments/assets/658b76ed-9040-4d13-a5f1-21f76b849682)
