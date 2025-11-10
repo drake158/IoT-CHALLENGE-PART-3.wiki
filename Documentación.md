@@ -1528,8 +1528,149 @@ if __name__ == "__main__":
     main()
 
 
+## HTML para recomendaciones con IA en Ubidots (documentado con IA)
+```html
+
+<div id="card">
+  <div class="row">
+    <!-- “semáforo” que cambia de color según el nivel -->
+    <div id="light" class="light"></div>
+
+    <!-- bloque de título + etiqueta de nivel -->
+    <div>
+      <div class="title">Nivel de actuación</div>
+      <div id="levelLabel" class="level">—</div>
+    </div>
+  </div>
+
+  <!-- recomendación principal -->
+  <div class="title mt">Recomendación</div>
+  <div id="recoText" class="reco">—</div>
+
+  <!-- hasta 5 acciones sugeridas -->
+  <div class="title mt">Acciones</div>
+  <ul id="actions" class="actions"></ul>
+
+  <!-- timestamp de la última actualización -->
+  <div id="ts" class="ts">—</div>
+</div>
+
+<style>
+  /* Contenedor principal (tema oscuro) */
+  #card{font-family:system-ui,Segoe UI,Roboto,Arial;padding:14px;background:#12161a;color:#e7eef5;border:1px solid #1d242c;border-radius:14px}
+  .row{display:flex;align-items:center;gap:12px}
+
+  /* Luz de estado (se colorea por JS) */
+  .light{width:22px;height:22px;border-radius:50%;box-shadow:0 0 16px rgba(0,0,0,.25)}
+
+  /* Jerarquía tipográfica */
+  .title{font-size:12px;color:#9fb1c4;text-transform:uppercase;letter-spacing:.04em}
+  .level{font-size:20px;font-weight:800;margin-top:2px}
+  .reco{font-size:14px;margin-top:4px}
+
+  /* Lista de acciones sin padding extra */
+  .actions{margin:6px 0 0 18px;padding:0}
+  .actions li{margin:2px 0}
+
+  /* Utilidades */
+  .mt{margin-top:10px}
+  .ts{margin-top:10px;color:#8aa0b5;font-size:11px}
+</style>
+
+<script>
+/* ============================
+   Configuración de API
+   ============================ */
+const TOKEN   = 'BBUS-9fmfDSf4QT52CwenZUztw9TOxqloEQ'; // ⚠️ Token sensible; evita exponerlo en producción.
+const DEVICE  = 'cundinamarca01';
+const VAR_LEVEL = 'rec_level';
+const VAR_RECO  = 'recommendation';
+const HOST    = 'https://industrial.api.ubidots.com'; // Si usas STEM, cambiar a: https://things.ubidots.com
+const HEADERS = {'X-Auth-Token': TOKEN, 'Content-Type':'application/json'};
+
+/* Referencias a nodos del DOM */
+const lightEl   = document.getElementById('light');
+const levelEl   = document.getElementById('levelLabel');
+const textEl    = document.getElementById('recoText');
+const actionsEl = document.getElementById('actions');
+const tsEl      = document.getElementById('ts');
+
+/* Mapea el valor numérico de nivel a etiqueta/color */
+function fmtLevel(n){
+  if(n===2) return {label:'Acción inmediata',  color:'#ff5d57'};
+  if(n===1) return {label:'Alerta preventiva', color:'#f9c846'};
+  return      {label:'Monitorear',            color:'#18b26b'};
+}
+
+/* Pide el último valor de una variable de dispositivo */
+async function getLast(device, variable){
+  const url = `${HOST}/api/v1.6/devices/${encodeURIComponent(device)}/${encodeURIComponent(variable)}/values?page_size=1`;
+  const r = await fetch(url,{headers:HEADERS});
+  if(!r.ok) throw new Error(await r.text());
+  const j = await r.json();
+  return j.results && j.results[0] ? j.results[0] : null;
+}
+
+/* Formatea timestamp a locale del navegador (ej. es-CO) */
+function fmtTS(ms){
+  try{
+    return new Date(ms).toLocaleString();
+  }catch{ return ''; }
+}
+
+/* Lógica principal: lee datos y refresca UI */
+async function refresh(){
+  try{
+    // Pedimos ambas variables en paralelo
+    const [lv, rc] = await Promise.all([
+      getLast(DEVICE, VAR_LEVEL),
+      getLast(DEVICE, VAR_RECO)
+    ]);
+
+    /* --- Nivel --- */
+    const level = (lv && typeof lv.value === 'number') ? (lv.value|0) : 0; // force entero
+    const L = fmtLevel(level);
+    lightEl.style.background = L.color;
+    lightEl.style.boxShadow  = `0 0 16px ${L.color}88`; // halo del mismo color
+    levelEl.textContent = `${level} · ${L.label}`;
+
+    /* --- Recomendación y acciones --- */
+    const ctx = (rc && rc.context) ? rc.context : {};
+    const txt = ctx.text || '—';
+    textEl.textContent = txt;
+
+    // Admite array context.actions o string context.actions_text separado por " • "
+    const acts = Array.isArray(ctx.actions)
+      ? ctx.actions
+      : (ctx.actions_text ? String(ctx.actions_text).split(' • ') : []);
+
+    actionsEl.innerHTML = '';
+    (acts.slice(0,5)).forEach(a=>{
+      const li = document.createElement('li');
+      li.textContent = a; // textContent evita inyección de HTML
+      actionsEl.appendChild(li);
+    });
+
+    /* --- Timestamp --- */
+    const ts = (rc && rc.timestamp) ? rc.timestamp :
+               (lv && lv.timestamp) ? lv.timestamp : null;
+    tsEl.textContent = ts ? `Última actualización: ${fmtTS(ts)}` : '';
+  }catch(e){
+    // Falla de red/API o sin datos
+    textEl.textContent = 'Sin datos / error de API';
+    console.error(e);
+  }
+}
+
+/* Primer render inmediato y polling cada 5s */
+refresh();
+setInterval(refresh, 5000);
+</script>
+
 
 ```
+
+
 
 ## Diagrama de bloques
 
