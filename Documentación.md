@@ -194,11 +194,11 @@ Genera cada ~5 Hz un JSON compacto con el estado actual y lo expone por /state.j
 #### Módulo MQTT
 En el gateway (Raspberry Pi) montamos Mosquitto como punto central de la mensajería y definimos tópicos jerárquicos para la telemetría: site/{label}/state, rainPct, rainRaw, soilRaw, rollRel, pitchRel, tiltRate, vibWin, alert y flags. El dispositivo publica hacia el broker, el cual los almacena y el bridge del gateway reenvía esos tópicos a la plataforma en la nube (Ubidots). La emisión se realiza fuera del bucle principal con un timer de transmisión a ~2 Hz: una ISR levanta un flag (txFlag) y, al detectarlo en loop(), se publica un snapshot JSON compacto en site/{label}/state junto con cada variable en su tópico dedicado. El cliente MQTT mantiene la sesión con mqttClient.loop() y reconecta de forma no bloqueante cuando es necesario; las etiquetas de dispositivo y el host/puerto del broker se parametrizan (DEV_LABEL, MQTT_SERVER, MQTT_PORT) para facilitar despliegue.
 
-#### Módulo de almacenamiento de datos
-s
+#### Módulo de almacenamiento de datos (Redactado con IA)
+El módulo de almacenamiento implementa un buffer persistente basado en SQLite para asegurar que ningún dato se pierda ante caídas del enlace a Ubidots o reinicios del proceso. Cada lectura que llega desde el broker MQTT local se inserta inmediatamente en la tabla readings con un id autoincremental, un ts_ms (timestamp en milisegundos), el payload original (JSON serializado) y un flag sent=0. Al intentar publicar en Ubidots, si la operación es exitosa, se actualiza el registro a sent=1. En paralelo, un hilo dedicado recorre periódicamente las filas no enviadas (sent=0) y las reintenta publicar por orden ascendente de id (política FIFO), respetando parámetros de lote (BATCH_SIZE) y pausa (SEND_INTERVAL). Esta arquitectura separa claramente la ingesta de datos de su entrega, lo que aumenta la tolerancia a fallos (si Ubidots está caído, el sistema sigue acumulando lecturas) y preserva el orden en la transmisión. Al almacenar el payload completo como texto, el diseño mantiene trazabilidad total: cualquier campo original puede reanalizarse o migrarse en el futuro sin necesidad de cambiar el esquema de la tabla.
 
-#### Módulo de procesamiento de datos
-s
+#### Módulo de procesamiento de datos (Redactado con IA)
+El procesamiento de datos se organiza en dos capas: transformación y enriquecimiento. La fase de transformación toma el JSON crudo entrante y lo mapea al formato de variables de Ubidots mediante to_ubidots_payload: normaliza nombres (rainPct → rain_pct, etc.), convierte booleanos a enteros (0/1) para facilitar su gráfica e incluye la variable state con el contexto completo del mensaje. Esta última decisión permite que en el dashboard o en análisis posteriores se conserven todas las señales originales, aportando auditoría y contexto sin contaminar el esquema de variables primarias. La fase de enriquecimiento se activa de forma condicionada por el nivel de alerta y un debounce temporal, para evitar ruido y costos innecesarios: cuando procede, se construye un prompt estructurado con las métricas clave (lluvia, suelo, inclinación, vibración, choque) y se consulta un modelo de OpenAI que devuelve un objeto JSON con level, text y actions. El sistema normaliza la respuesta y la publica en Ubidots tanto como nivel numérico (rec_level) como mensaje accionable (recommendation con contexto). Con esto, el módulo de procesamiento no solo entrega telemetría limpia y consistente, sino también inteligencia operativa lista para usarse en paneles y alertamiento.
 
 ### Programación de la plataforma IoT en nube
 
@@ -213,6 +213,18 @@ _Resumen_: A continuación se listan las librerías empleadas y su rol principal
 * `movingAvg.h` — Filtro de **promedio móvil** para suavizado de señales (lluvia/suelo). [8]
 * `driver/adc.h` + `esp_adc_cal.h` (ESP-IDF) — Control/Calibración del ADC del ESP32. [19]
 * `PubSubClient` — Librería estándar para trabajar la comunicación MQTT. [28]
+* `json` — Serialización y deserialización de payloads (lecturas del sensor y mensajes a Ubidots). [31]
+* `os` — Lectura de **variables de entorno** para configurar el bridge sin tocar código (hosts, puertos, tokens, rutas). [32]
+* `re` — Extracción **robusta** de bloques JSON desde respuestas de texto (fallback cuando el modelo no responde “solo JSON”). [33]
+* `signal` — Manejo de **SIGINT/SIGTERM** para apagado ordenado: detiene hilos, cierra MQTT y la base de datos. [34]
+* `sqlite3` — **Buffer persistente** de lecturas (cola FIFO con `sent=0/1`) para tolerar desconexiones del broker remoto. [35]
+* `ssl` — **TLS** para MQTT seguro con Ubidots (validación de certificado cuando el puerto es 8883). [36]
+* `time` — Marcas de tiempo (ms) para las lecturas, temporizadores de backoff y **debounce** del motor de recomendaciones. [37]
+* `threading` — Hilo dedicado **sender** (DB→Ubidots) que reintenta publicaciones sin bloquear la ingesta MQTT. [38]
+* `paho.mqtt.client` — Cliente **MQTT**: [39]  
+  - Cliente “local” (suscriptor) para recibir lecturas del tópico `LOCAL_TOPIC`.  
+  - Cliente “ubi” (publicador) para enviar variables a **Ubidots**; callbacks de conexión/desconexión y `publish` con QoS.  
+* `openai.OpenAI` — Cliente de **OpenAI** para generar recomendaciones operativas (estructura `{level, text, actions}`) a partir del estado. [40]
 
 ### Interfaces
 _Resumen_: Se describen las interfaces de comunicación y hardware utilizadas (red, web, buses, GPIO, temporizadores), con los pines y puntos clave para integrar sensores/actuadores y el dashboard web.
@@ -1601,4 +1613,22 @@ if __name__ == "__main__":
 ‌
 [30] T. H. Team, “Quality of Service 0,1 & 2 - MQTT Essentials: Part 6,” www.hivemq.com, Feb. 16, 2015. https://www.hivemq.com/blog/mqtt-essentials-part-6-mqtt-quality-of-service-levels/. Accedido: 4 Nov. 2025.
 ‌
+[31] Python Software Foundation, “json — JSON encoder and decoder,” Python Documentation. [Python documentation](https://docs.python.org/3/library/json.html?utm_source=chatgpt.com)
 
+[32] Python Software Foundation, “os — Miscellaneous operating system interfaces,” Python Documentation. [Python documentation](https://docs.python.org/3/library/os.html?utm_source=chatgpt.com)
+
+[33] Python Software Foundation, “re — Regular expression operations,” Python Documentation.[Python documentation](https://docs.python.org/3/library/re.html?utm_source=chatgpt.com)
+
+[34] Python Software Foundation, “signal — Set handlers for asynchronous events,” Python Documentation. [Python documentation](https://docs.python.org/3/library/signal.html?utm_source=chatgpt.com)
+
+[35] Python Software Foundation, “sqlite3 — DB-API 2.0 interface for SQLite databases,” Python Documentation. [Python documentation](https://docs.python.org/3/library/sqlite3.html?utm_source=chatgpt.com)
+
+[36] Python Software Foundation, “ssl — TLS/SSL wrapper for socket objects,” Python Documentation. [Python documentation](https://docs.python.org/3/library/ssl.html?utm_source=chatgpt.com)
+
+[37] Python Software Foundation, “time — Time access and conversions,” Python Documentation. [Python documentation](https://docs.python.org/3/library/time.html?utm_source=chatgpt.com)
+
+[38] Python Software Foundation, “threading — Thread-based parallelism,” Python Documentation. [Python documentation](https://docs.python.org/3/library/threading.html?utm_source=chatgpt.com)
+
+[39] Eclipse Foundation, “client module — Eclipse Paho MQTT (Python),” Eclipse Paho Documentation. [eclipse.dev](https://eclipse.dev/paho/files/paho.mqtt.python/html/client.html?utm_source=chatgpt.com)
+
+[40] OpenAI, “OpenAI Python SDK — API Reference,” OpenAI Platform Docs.
