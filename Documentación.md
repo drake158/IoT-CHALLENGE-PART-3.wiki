@@ -1537,9 +1537,6 @@ if __name__ == "__main__":
 
 
 ```
-## UML
-
-![Derrumbes UML](https://github.com/user-attachments/assets/658b76ed-9040-4d13-a5f1-21f76b849682)
 
 ## Diagrama de bloques
 
