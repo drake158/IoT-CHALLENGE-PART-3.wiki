@@ -94,7 +94,8 @@ Finalmente, esta iteración añade un gateway IoT basado en Raspberry Pi para al
 
 ### Esquemáticos de interconexión
 
-<img width="1350" height="850" alt="Diagrama de conexion" src="https://github.com/user-attachments/assets/bcacb734-1f38-4bfe-955c-479742dafdf7" />
+<img width="1250" height="750" alt="DiagramaFisico" src="https://github.com/user-attachments/assets/24407ff8-4616-404b-9e9a-1303da38c88d" />
+
 
 ### Definición de umbrales
 Se requirió definir valores de referencia o límites para cada variable medida. Estos umbrales permiten identificar cuándo un cambio en las condiciones del terreno o del clima representa un riesgo real y debe generar una alerta. Establecerlos de forma adecuada asegura que las alarmas no se activen por pequeñas variaciones normales del ambiente, pero sí respondan rápidamente cuando la pendiente, la lluvia o la humedad superen niveles que indiquen posible inestabilidad en el talud. A continuación se describen estos umbrales en una tabla.
