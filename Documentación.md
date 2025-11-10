@@ -1097,41 +1097,23 @@ RECO_MIN_ALERT=1
 ```py
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""ubibridge_documentado
+"""
+UbiBridge: Mosquitto (local) -> Ubidots (Industrial) con buffer SQLite,
+           generación de recomendaciones (OpenAI) y control de silencio
+           desde Ubidots hacia el ESP32.
 
-Puente (bridge) entre un broker MQTT local y Ubidots con:
-- Buffer persistente en SQLite para tolerancia a desconexiones.
-- Mapeo de payloads JSON entrantes (del tópico local) al formato Ubidots.
-- Envío inmediato y por lotes (reintentos) hacia Ubidots.
-- Generación opcional de recomendaciones vía OpenAI según el nivel de alerta.
-
-Configuración por variables de entorno (pensado para /etc/default/ubibridge):
-    # --- Broker MQTT local ---
-    LOCAL_HOST, LOCAL_PORT, LOCAL_USER, LOCAL_PASS, LOCAL_TOPIC, LOCAL_QOS
-
-    # --- Ubidots MQTT ---
-    UBI_HOST, UBI_PORT, UBI_TOKEN, UBI_DEVICE, UBI_QOS
-
-    # --- SQLite ---
-    DB_PATH, BATCH_SIZE, SEND_INTERVAL
-
-    # --- OpenAI / Recomendaciones ---
-    OPENAI_API_KEY, OPENAI_MODEL, RECO_EVERY_SECONDS, RECO_MIN_ALERT
-
-Variables en Ubidots usadas para recomendaciones:
-    UBI_VAR_RECO_TEXT (context: text, level, actions)
-    UBI_VAR_RECO_LEVEL (numérico 0/1/2)
-
-Requisitos:
-    - paho-mqtt
-    - openai (SDK oficial)
-
-Ejemplo rápido de ejecución:
-    $ export UBI_TOKEN="..."
-    $ python3 ubibridge_documentado.py
+Resumen de funciones:
+- Escucha el estado del ESP32 en MQTT local (topic por defecto: deslizamientos/state).
+- Guarda cada mensaje en SQLite (tabla readings).
+- Publica a Ubidots (TLS) en /v1.6/devices/<device>.
+- Cuando el nivel de alerta lo amerita, pide una recomendación al modelo de OpenAI
+  y la publica a Ubidots en las variables:
+    - rec_level (0/1/2)
+    - recommendation (value=1 con context: {text, level, actions, actions_text})
+- Escucha en Ubidots la variable 'silence' (último valor) y lo reenvía al MQTT local
+  en 'deslizamientos/cmd/silence' para silenciar el ESP32.
 
 """
-from __future__ import annotations
 
 import json
 import os
@@ -1141,262 +1123,246 @@ import sqlite3
 import ssl
 import time
 import threading
-from typing import Any, Dict, Optional
 
 import paho.mqtt.client as mqtt
 from openai import OpenAI
 
+
 # =============================================================================
-# CONFIG (desde variables de entorno /etc/default/ubibridge)
+# CONFIG (variables de entorno)
 # =============================================================================
 
-# --- Broker MQTT local ---
-LOCAL_HOST: str = os.getenv("LOCAL_HOST", "localhost")
-LOCAL_PORT: int = int(os.getenv("LOCAL_PORT", "1883"))
-LOCAL_USER: str = os.getenv("LOCAL_USER", "admin")
-LOCAL_PASS: str = os.getenv("LOCAL_PASS", "admin")
-LOCAL_TOPIC: str = os.getenv("LOCAL_TOPIC", "deslizamientos/state")
-LOCAL_QOS: int = int(os.getenv("LOCAL_QOS", "1"))
+# --- Broker MQTT local (entrada del ESP32) ---
+LOCAL_HOST   = os.getenv("LOCAL_HOST", "localhost")
+LOCAL_PORT   = int(os.getenv("LOCAL_PORT", "1883"))
+LOCAL_USER   = os.getenv("LOCAL_USER", "admin")
+LOCAL_PASS   = os.getenv("LOCAL_PASS", "admin")
+LOCAL_TOPIC  = os.getenv("LOCAL_TOPIC", "deslizamientos/state")
+LOCAL_QOS    = int(os.getenv("LOCAL_QOS", "1"))
 
-# --- Ubidots MQTT ---
-UBI_HOST: str = os.getenv("UBI_HOST", "industrial.api.ubidots.com")
-UBI_PORT: int = int(os.getenv("UBI_PORT", "8883"))  # 8883 si usas TLS
-UBI_TOKEN: str = os.getenv("UBI_TOKEN", "")
-UBI_DEVICE: str = os.getenv("UBI_DEVICE", "esp32_desliz")
-UBI_TOPIC: str = f"/v1.6/devices/{UBI_DEVICE}"
-UBI_QOS: int = int(os.getenv("UBI_QOS", "1"))
+# Topic de comando que entiende el ESP32 para silenciar (salida local)
+LOCAL_SILENCE_TOPIC = "deslizamientos/cmd/silence"
+
+# --- Ubidots MQTT (Industrial) ---
+UBI_HOST     = os.getenv("UBI_HOST", "industrial.api.ubidots.com")
+UBI_PORT     = int(os.getenv("UBI_PORT", "8883"))         # 8883 = TLS
+UBI_TOKEN    = os.getenv("UBI_TOKEN", "")
+UBI_DEVICE   = os.getenv("UBI_DEVICE", "esp32_desliz")
+UBI_QOS      = int(os.getenv("UBI_QOS", "1"))
+UBI_TOPIC    = f"/v1.6/devices/{UBI_DEVICE}"
+
+# --- Rutas TLS ---
+CAFILE       = os.getenv("CAFILE", "/etc/ssl/certs/ca-certificates.crt")
 
 # --- SQLite ---
-DB_PATH: str = os.getenv("DB_PATH", "/var/lib/ubibridge/ubibridge.db")
-BATCH_SIZE: int = int(os.getenv("BATCH_SIZE", "1"))
-SEND_INTERVAL: float = float(os.getenv("SEND_INTERVAL", "0.2"))
+DB_PATH      = os.getenv("DB_PATH", "/var/lib/ubibridge/ubibridge.db")
+BATCH_SIZE   = int(os.getenv("BATCH_SIZE", "1"))           # lecturas por lote
+SEND_INTERVAL= float(os.getenv("SEND_INTERVAL", "0.2"))   # s
 
 # --- OpenAI / Recomendaciones ---
-OPENAI_API_KEY: str = os.getenv("OPENAI_API_KEY", "")
-OPENAI_MODEL: str = os.getenv("OPENAI_MODEL", "gpt-4o-mini")
-RECO_EVERY_SECONDS: float = float(os.getenv("RECO_EVERY_SECONDS", "15"))
-RECO_MIN_ALERT: int = int(os.getenv("RECO_MIN_ALERT", "1"))  # 0=siempre,1=amarilla/rojo,2=solo rojo
+OPENAI_API_KEY      = os.getenv("OPENAI_API_KEY", "")
+OPENAI_MODEL        = os.getenv("OPENAI_MODEL", "gpt-4o-mini")
+RECO_EVERY_SECONDS  = float(os.getenv("RECO_EVERY_SECONDS", "15"))
+RECO_MIN_ALERT      = int(os.getenv("RECO_MIN_ALERT", "1"))  # 0/1/2
 
 # Variables en Ubidots para recomendaciones
-UBI_VAR_RECO_TEXT: str = "recommendation"  # value=1 + context {text,level,actions}
-UBI_VAR_RECO_LEVEL: str = "rec_level"       # 0/1/2
+UBI_VAR_RECO_TEXT   = "recommendation"  # value=1 + context {text,level,actions,actions_text}
+UBI_VAR_RECO_LEVEL  = "rec_level"       # 0/1/2
+
 
 # =============================================================================
-# INICIALIZACIÓN
+# Inicialización de SQLite
 # =============================================================================
-# Crea el directorio del archivo SQLite si no existe
+
 os.makedirs(os.path.dirname(DB_PATH), exist_ok=True)
-
-# Conexión SQLite y tabla de buffer
 conn = sqlite3.connect(DB_PATH, check_same_thread=False)
-cur = conn.cursor()
-cur.execute(
-    """
-    CREATE TABLE IF NOT EXISTS readings (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      ts_ms INTEGER NOT NULL,
-      payload TEXT NOT NULL,
-      sent INTEGER NOT NULL DEFAULT 0
-    );
-    """
-)
+cur  = conn.cursor()
+cur.execute("""
+CREATE TABLE IF NOT EXISTS readings (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  ts_ms INTEGER NOT NULL,
+  payload TEXT NOT NULL,
+  sent INTEGER NOT NULL DEFAULT 0
+);""")
 conn.commit()
 
-# Señalización y estado global mínimo
-stop_event = threading.Event()
-last_reco_ts: float = 0.0
-last_sent_level: Optional[int] = None
-
-# Cliente OpenAI opcional (solo si hay API key)
-oai: Optional[OpenAI] = OpenAI(api_key=OPENAI_API_KEY) if OPENAI_API_KEY else None
 
 # =============================================================================
-# MQTT: Ubidots (salida)
+# Estado global del puente
 # =============================================================================
-ubi_connected: bool = False
 
+stop_event       = threading.Event()
+ubi_connected    = False     # estado de conexión a Ubidots
+last_reco_ts     = 0.0       # última vez que se pidió recomendación
+last_sent_level  = None      # último nivel que se envió en recomendación
 
-def on_ubi_connect(client: mqtt.Client, userdata: Any, flags: Dict[str, Any], rc: int) -> None:
-    """Callback de conexión a Ubidots.
+# Cliente OpenAI (si hay API Key)
+oai = OpenAI(api_key=OPENAI_API_KEY) if OPENAI_API_KEY else None
 
-    Marca el estado global `ubi_connected` para permitir envíos inmediatos y por lote.
-    """
-    global ubi_connected
-    ubi_connected = (rc == 0)
-    print("[ubi] conectado" if ubi_connected else f"[ubi] rc={rc}")
-
-
-def on_ubi_disconnect(client: mqtt.Client, userdata: Any, rc: int) -> None:
-    """Callback de desconexión del broker de Ubidots."""
-    global ubi_connected
-    ubi_connected = False
-    print(f"[ubi] desconectado rc={rc}")
-
-
-# Cliente Ubidots (salida)
-ubi = mqtt.Client(client_id="ubibridge-ubi")
-ubi.username_pw_set(UBI_TOKEN, "")
-if UBI_PORT == 8883:
-    # TLS estricto: valida el certificado del servidor (recomendado en producción)
-    ubi.tls_set(cert_reqs=ssl.CERT_REQUIRED)
-    ubi.tls_insecure_set(False)
-ubi.on_connect = on_ubi_connect
-ubi.on_disconnect = on_ubi_disconnect
 
 # =============================================================================
-# Mapper a Ubidots (SIN timestamp -> usa hora del servidor Ubidots)
+# Utilidades: mapeo de JSON del ESP32 a payload Ubidots
 # =============================================================================
 
 def to_ubidots_payload(raw_json: str) -> str:
-    """Convierte el JSON crudo del sensor/edge al formato esperado por Ubidots.
-
-    - Elimina el timestamp cliente (Ubidots usará su hora de servidor).
-    - Convierte booleanos a 0/1.
-    - Incluye el estado completo original dentro de `state.context` para trazabilidad.
-
-    Args:
-        raw_json: Cadena JSON con las claves de telemetría originales.
-
-    Returns:
-        Cadena JSON mapeada al formato Ubidots.
+    """
+    Convierte el JSON ligero del ESP32 (en /state.json) al formato Ubidots.
+    No incluye timestamp (Ubidots usará el del servidor para “tiempo real”).
     """
     j = json.loads(raw_json)
-    out: Dict[str, Dict[str, Any]] = {}
-
+    out = {}
     mapping = {
-        "alertEff": "alert",
-        "rainPct": "rain_pct",
-        "rainRaw": "rain_raw",
-        "soilRaw": "soil_raw",
-        "rollRel": "roll_deg",
-        "pitchRel": "pitch_deg",
-        "tiltRate": "tilt_rate_dph",
-        "shock": "shock",
-        "vibWin": "vib_count",
-        "rainRisk": "rain_risk",
-        "soilRisk": "soil_risk",
-        "vibRisk": "vib_risk",
-        "tiltRisk": "tilt_risk",
+        "alertEff":"alert",
+        "rainPct":"rain_pct",
+        "rainRaw":"rain_raw",
+        "soilRaw":"soil_raw",
+        "rollRel":"roll_deg",
+        "pitchRel":"pitch_deg",
+        "tiltRate":"tilt_rate_dph",
+        "shock":"shock",
+        "vibWin":"vib_count",
+        "rainRisk":"rain_risk",
+        "soilRisk":"soil_risk",
+        "vibRisk":"vib_risk",
+        "tiltRisk":"tilt_risk"
     }
-
     for k, lbl in mapping.items():
         if k in j:
             val = j[k]
             if isinstance(val, bool):
                 val = 1 if val else 0
             out[lbl] = {"value": val}
-
-    # Variable "state" auxiliar para adjuntar todo el contexto original
+    # Echo del estado como contexto (útil para debug en Ubidots)
     out["state"] = {"value": 1, "context": j}
     return json.dumps(out)
 
 
 # =============================================================================
-# MQTT: Local (entrada)
+# MQTT Ubidots (salida + escucha de 'silence')
+#   - API v2 de callbacks para evitar warnings deprecados
+# =============================================================================
+
+def on_ubi_connect(client, userdata, flags, reason_code, properties):
+    """Conexión a Ubidots (TLS)."""
+    global ubi_connected
+    ubi_connected = (int(reason_code) == 0)
+    print("[ubi] conectado" if ubi_connected else f"[ubi] rc={int(reason_code)}")
+    if ubi_connected:
+        # Suscríbete al último valor (lv) de la variable 'silence'
+        client.subscribe(f"/v1.6/devices/{UBI_DEVICE}/silence/lv", qos=1)
+
+def on_ubi_disconnect(client, userdata, reason_code, properties):
+    """Desconexión de Ubidots."""
+    global ubi_connected
+    ubi_connected = False
+    print(f"[ubi] desconectado rc={int(reason_code)}")
+
+def on_ubi_message(client, userdata, msg):
+    """
+    Reacción a cambios en la variable 'silence' en Ubidots:
+    reenvía el valor al broker local (topic que escucha el ESP32).
+    """
+    try:
+        if msg.topic.endswith("/silence/lv"):
+            val = msg.payload.decode().strip()
+            # Reenvío “tal cual” (texto: "10", "30", etc.)
+            local.publish(LOCAL_SILENCE_TOPIC, val, qos=1, retain=False)
+            print(f"[ubi->local] silence {val}")
+    except Exception as e:
+        print(f"[ubi->local] cmd error: {e}")
+
+ubi = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id="ubibridge-ubi")
+ubi.username_pw_set(UBI_TOKEN, "")
+if UBI_PORT == 8883:
+    ubi.tls_set(ca_certs=CAFILE, certfile=None, keyfile=None,
+                cert_reqs=ssl.CERT_REQUIRED, tls_version=ssl.PROTOCOL_TLS_CLIENT)
+    ubi.tls_insecure_set(False)
+ubi.on_connect    = on_ubi_connect
+ubi.on_disconnect = on_ubi_disconnect
+ubi.on_message    = on_ubi_message
+
+
+# =============================================================================
+# MQTT Local (entrada del ESP32)
 # =============================================================================
 
 def try_publish_immediate(raw: str) -> bool:
-    """Intenta publicar inmediatamente a Ubidots si hay conexión.
-
-    Esto reduce la latencia cuando el broker remoto está disponible.
-    Si falla o no hay conexión, la fila queda en SQLite para reintento.
-    """
+    """Intenta publicar a Ubidots inmediatamente si está conectado."""
     if not ubi_connected:
         return False
     payload = to_ubidots_payload(raw)
     res = ubi.publish(UBI_TOPIC, payload, qos=UBI_QOS, retain=False)
     return res.rc == mqtt.MQTT_ERR_SUCCESS
 
-
-def on_local_connect(client: mqtt.Client, userdata: Any, flags: Dict[str, Any], rc: int) -> None:
-    """Suscribe el cliente local al tópico de entrada tras conectar."""
-    if rc == 0:
+def on_local_connect(client, userdata, flags, reason_code, properties):
+    """Conexión al broker local."""
+    if int(reason_code) == 0:
         print("[local] conectado")
         client.subscribe(LOCAL_TOPIC, LOCAL_QOS)
     else:
-        print(f"[local] rc={rc}")
+        print(f"[local] rc={int(reason_code)}")
 
-
-def on_local_message(client: mqtt.Client, userdata: Any, msg: mqtt.MQTTMessage) -> None:
-    """Procesa mensajes del broker local:
-    - Inserta en SQLite (buffer persistente).
-    - Intenta envío inmediato a Ubidots.
-    - Dispara recomendaciones (debounce por tiempo y por nivel).
+def on_local_message(client, userdata, msg):
+    """
+    Mensaje del ESP32:
+    - Guarda en SQLite.
+    - Publica a Ubidots (intento inmediato).
+    - Dispara recomendación si corresponde.
     """
     global last_reco_ts, last_sent_level
     try:
         raw = msg.payload.decode("utf-8")
         j = json.loads(raw)
+        ts = int(j.get("ts", int(time.time() * 1000)))
 
-        # Usa ts del mensaje si viene; si no, timestamp actual (ms)
-        ts_ms = int(j.get("ts", int(time.time() * 1000)))
-        cur.execute(
-            "INSERT INTO readings (ts_ms, payload, sent) VALUES (?,?,0)",
-            (ts_ms, raw),
-        )
+        cur.execute("INSERT INTO readings (ts_ms, payload, sent) VALUES (?,?,0)", (ts, raw))
         rowid = cur.lastrowid
         conn.commit()
 
-        # Envío inmediato si hay conexión con Ubidots
+        # Intento inmediato
         if try_publish_immediate(raw):
             cur.execute("UPDATE readings SET sent=1 WHERE id=?", (rowid,))
             conn.commit()
 
-        # Lógica de disparo de recomendaciones
+        # Recomendaciones (debounce + nivel mínimo)
         try:
             cur_alert = int(j.get("alertEff", j.get("alert", 0)))
             now = time.time()
-
-            # Debounce temporal + umbral de nivel
-            should = (cur_alert >= RECO_MIN_ALERT) and (
-                (now - last_reco_ts) >= RECO_EVERY_SECONDS
-            )
-
-            # Si aumenta el nivel respecto al último enviado, forzar envío
+            should = (cur_alert >= RECO_MIN_ALERT) and ((now - last_reco_ts) >= RECO_EVERY_SECONDS)
             if last_sent_level is None or cur_alert > last_sent_level:
                 should = True
-
             if should:
                 rec = fetch_recommendation_from_gpt(j)
                 if rec:
                     publish_recommendation_to_ubidots(rec)
                     last_reco_ts = now
                     last_sent_level = cur_alert
-        except Exception as e:  # noqa: BLE001 (captura controlada para robustez)
+        except Exception as e:
             print(f"[reco] error trigger: {e}")
 
-    except Exception as e:  # noqa: BLE001
+    except Exception as e:
         print(f"[local] error al procesar mensaje: {e}")
 
-
-# Cliente local (entrada)
-local = mqtt.Client(client_id="ubibridge-local")
+local = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id="ubibridge-local")
 if LOCAL_USER or LOCAL_PASS:
     local.username_pw_set(LOCAL_USER, LOCAL_PASS)
 local.on_connect = on_local_connect
 local.on_message = on_local_message
 
+
 # =============================================================================
-# Sender (DB -> Ubidots)
+# Sender (de SQLite a Ubidots en segundo plano)
 # =============================================================================
 
-def sender_loop() -> None:
-    """Hilo de reenvío: toma filas no enviadas y las publica en Ubidots.
-
-    - Respeta `BATCH_SIZE` y `SEND_INTERVAL`.
-    - Mantiene el orden (id ASC) como heurística de FIFO.
-    - En caso de fallo de publish, rompe el lote para reintentar luego.
-    """
+def sender_loop():
+    """Toma lecturas pendientes (sent=0) y las sube a Ubidots por lotes."""
     while not stop_event.is_set():
         try:
             if not ubi_connected:
                 time.sleep(0.5)
                 continue
 
-            cur.execute(
-                "SELECT id, payload FROM readings WHERE sent=0 ORDER BY id ASC LIMIT ?",
-                (BATCH_SIZE,),
-            )
+            cur.execute("SELECT id, payload FROM readings WHERE sent=0 ORDER BY id ASC LIMIT ?", (BATCH_SIZE,))
             rows = cur.fetchall()
             if not rows:
                 time.sleep(SEND_INTERVAL)
@@ -1411,9 +1377,9 @@ def sender_loop() -> None:
                 else:
                     print(f"[ubi] fallo publish id={_id} rc={res.rc}")
                     time.sleep(0.5)
-                    break  # Sal del bucle del lote y reintenta más tarde
+                    break
 
-        except Exception as e:  # noqa: BLE001
+        except Exception as e:
             print(f"[ubi] sender error: {e}")
             time.sleep(1.0)
 
@@ -1422,21 +1388,21 @@ def sender_loop() -> None:
 # Recomendaciones (OpenAI)
 # =============================================================================
 
-def build_recommendation_prompt(state: Dict[str, Any]) -> str:
-    """Construye el prompt (en español) para el modelo de OpenAI.
-
-    El modelo debe responder **solo JSON** con "level", "text" y "actions".
+def build_recommendation_prompt(state: dict) -> str:
     """
-    alert = state.get("alertEff", state.get("alert", 0))
-    rainpct = state.get("rainPct", 0)
-    soilraw = state.get("soilRaw", 0)
+    Genera un prompt compacto para obtener una recomendación operativa.
+    Respuesta requerida SOLO en JSON (level/text/actions).
+    """
+    alert    = state.get("alertEff", state.get("alert", 0))
+    rainpct  = state.get("rainPct", 0)
+    soilraw  = state.get("soilRaw", 0)
     tilt_dph = state.get("tiltRate", 0)
-    vib = state.get("vibWin", 0)
-    shock = state.get("shock", False)
-    risks = {
+    vib      = state.get("vibWin", 0)
+    shock    = state.get("shock", False)
+    risks    = {
         "lluvia": bool(state.get("rainRisk", False)),
-        "suelo": bool(state.get("soilRisk", False)),
-        "vibra": bool(state.get("vibRisk", False)),
+        "suelo":  bool(state.get("soilRisk", False)),
+        "vibra":  bool(state.get("vibRisk", False)),
         "inclin": bool(state.get("tiltRisk", False)),
     }
     text = f"""Eres un sistema de soporte operacional para deslizamientos.
@@ -1449,87 +1415,67 @@ Datos:
 - Tasa inclinación: {float(tilt_dph):.2f} °/h
 - Vibración: {vib}
 - Choque: {"sí" if shock else "no"}
-- Riesgos: {", ".join([k for k, v in risks.items() if v]) or "ninguno"}
+- Riesgos: {", ".join([k for k,v in risks.items() if v]) or "ninguno"}
 
-Responde SOLO JSON:
+Responde SOLO JSON (máx 300 chars en "text"):
 {{
   "level": 0|1|2,
-  "text": "recomendación corta (<=300 chars)",
+  "text": "recomendación corta",
   "actions": ["acción 1", "acción 2", "acción 3"]
 }}
 """
     return text
 
-
-def fetch_recommendation_from_gpt(state: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-    """Invoca OpenAI para obtener una recomendación estructurada.
-
-    Robustez:
-    - Si el modelo devuelve texto extra, intenta extraer el primer bloque JSON con regex.
-    - Normaliza el rango de `level` a 0..2 y asegura que `actions` sea lista.
-    """
+def fetch_recommendation_from_gpt(state: dict) -> dict | None:
+    """Llama a OpenAI y devuelve un dict con level/text/actions o None."""
     if not oai:
         return None
-
     prompt = build_recommendation_prompt(state)
     try:
         resp = oai.chat.completions.create(
             model=OPENAI_MODEL,
             messages=[
-                {
-                    "role": "system",
-                    "content": "Eres un asistente experto en gestión del riesgo por deslizamientos.",
-                },
+                {"role": "system", "content": "Eres un asistente experto en gestión del riesgo por deslizamientos."},
                 {"role": "user", "content": prompt},
             ],
             temperature=0.2,
             max_tokens=300,
         )
         content = resp.choices[0].message.content
-
         try:
             rec = json.loads(content)
         except Exception:
             m = re.search(r"\{.*\}", content, re.S)
             rec = json.loads(m.group(0)) if m else None
-
         if not rec or "text" not in rec:
             return None
-
-        level = max(0, min(2, int(rec.get("level", 0))))
-        text_val = str(rec.get("text", "")).strip()
+        level = max(0, min(2, int(rec.get("level", 0)))))
+        text  = str(rec.get("text", "")).strip()
         actions = rec.get("actions", [])
         if not isinstance(actions, list):
             actions = []
-
-        return {"level": level, "text": text_val, "actions": actions}
-
-    except Exception as e:  # noqa: BLE001
+        return {"level": level, "text": text, "actions": actions}
+    except Exception as e:
         print(f"[reco] error OpenAI SDK: {e}")
         return None
 
-
-def publish_recommendation_to_ubidots(rec: Dict[str, Any]) -> None:
-    """Publica la recomendación en dos variables de Ubidots:
-    - `rec_level`: valor numérico 0/1/2.
-    - `recommendation`: value=1 con context {text, level, actions}.
-    """
+def publish_recommendation_to_ubidots(rec: dict):
+    """Publica rec_level y recommendation (con context) a Ubidots."""
     if not rec:
         return
-
+    actions = rec.get("actions", [])
+    if not isinstance(actions, list):
+        actions = []
     ctx = {
         "text": rec.get("text", ""),
         "level": int(rec.get("level", 0)),
-        "actions": rec.get("actions", []),
+        "actions": actions,
+        "actions_text": " • ".join(actions)[:240]  # útil para mostrar en una tabla
     }
-
-    payload = json.dumps(
-        {
-            UBI_VAR_RECO_LEVEL: {"value": int(rec["level"])},
-            UBI_VAR_RECO_TEXT: {"value": 1, "context": ctx},
-        }
-    )
-
+    payload = json.dumps({
+        UBI_VAR_RECO_LEVEL: {"value": int(rec["level"])},
+        UBI_VAR_RECO_TEXT:  {"value": 1, "context": ctx},
+    })
     res = ubi.publish(UBI_TOPIC, payload, qos=UBI_QOS, retain=False)
     if res.rc != mqtt.MQTT_ERR_SUCCESS:
         print(f"[ubi] fallo publish reco rc={res.rc}")
@@ -1539,8 +1485,8 @@ def publish_recommendation_to_ubidots(rec: Dict[str, Any]) -> None:
 # Señales / Main
 # =============================================================================
 
-def handle_sig(signum: int, frame: Any) -> None:  # noqa: D401 (callback)
-    """Manejador de SIGTERM/SIGINT que detiene bucles y cierra recursos."""
+def handle_sig(signum, frame):
+    """Apagado limpio."""
     stop_event.set()
     try:
         local.disconnect()
@@ -1551,30 +1497,27 @@ def handle_sig(signum: int, frame: Any) -> None:  # noqa: D401 (callback)
     except Exception:
         pass
 
-
-def main() -> None:
-    """Arranca clientes MQTT, lanza el hilo de envío y espera señal de parada."""
-    # Registrar señales de parada limpia
+def main():
+    # Señales
     signal.signal(signal.SIGTERM, handle_sig)
-    signal.signal(signal.SIGINT, handle_sig)
+    signal.signal(signal.SIGINT,  handle_sig)
 
-    # Conexiones asíncronas
+    # Conexiones no bloqueantes
     local.connect_async(LOCAL_HOST, LOCAL_PORT, keepalive=30)
     ubi.connect_async(UBI_HOST, UBI_PORT, keepalive=30)
 
-    # Loops de red en hilos propios de paho
     local.loop_start()
     ubi.loop_start()
 
-    # Hilo del remitente (DB -> Ubidots)
+    # Hilo de envío (DB -> Ubidots)
     t = threading.Thread(target=sender_loop, daemon=True)
     t.start()
 
-    # Bucle principal inactivo (espera señal)
+    # Bucle principal liviano
     while not stop_event.is_set():
         time.sleep(0.5)
 
-    # Apagado ordenado
+    # Cierre
     t.join(timeout=2.0)
     local.loop_stop()
     ubi.loop_stop()
@@ -1583,6 +1526,7 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+
 
 
 ```
