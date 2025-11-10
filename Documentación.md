@@ -289,7 +289,13 @@ Un reto presentado fue compactar el prototipo del dispotsitivo IoT, haciendo má
 ---
 
 # Conclusiones
+El dispositivo IoT para la detección de deslizamientos de tierra logró consolidar exitosamente una arquitectura integral IoT que permite la captura, transmisión y visualización remota de datos ambientales relevantes. Los sensores recopilan la información localmente, y aunque inicialmente se disponía de una interfaz web local mediante protocolo HTTP, esta solución resultó limitada en términos de accesibilidad remota y monitoreo continuo.
 
+Para superar dicha limitación, se implementó una Raspberry Pi 5 como gateway inteligente, que cumple las funciones de broker MQTT y puente hacia la nube. Este gateway recibe la telemetría desde la ESP32, la almacena temporalmente en una base de datos SQLite, y posteriormente la reenvía a Ubidots, donde los datos se visualizan en tiempo real a través de un dashboard accesible desde cualquier ubicación.
+
+Gracias a esta integración, el sistema ofrece una comunicación confiable y trazable entre dispositivo, gateway y nube, permitiendo monitorear y generar alertas operativas en línea, aunque con una leve latencia inherente al proceso de reenvío y actualización. Además, la arquitectura facilita la incorporación de módulos de inteligencia artificial, los cuales pueden analizar las tendencias de los datos y ofrecer recomendaciones predictivas o preventivas al operador del sistema.
+
+En términos generales, el proyecto demuestra la viabilidad técnica y operativa de una solución IoT aplicada a la gestión temprana de riesgos por deslizamientos de tierra. Asimismo, establece una base sólida para futuras mejoras, como la optimización de la latencia, la implementación de seguridad avanzada (TLS, ACL, rotación de tokens) y la ampliación del módulo de IA hacia un enfoque predictivo más robusto.
 
 ---
 
