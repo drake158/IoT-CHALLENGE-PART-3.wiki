@@ -94,7 +94,8 @@ Finalmente, esta iteración añade un gateway IoT basado en Raspberry Pi para al
 
 ### Esquemáticos de interconexión
 
-<img width="1250" height="750" alt="DiagramaFisico" src="https://github.com/user-attachments/assets/24407ff8-4616-404b-9e9a-1303da38c88d" />
+<img width="1150" height="600" alt="DiagramaConexion" src="https://github.com/user-attachments/assets/78c5a347-5995-4f74-9747-42f59156ad03" />
+
 
 
 ### Definición de umbrales
@@ -1540,11 +1541,15 @@ if __name__ == "__main__":
 
 ## Diagrama de bloques
 
-<img width="663" height="1552" alt="Diagrama de bloques" src="https://github.com/user-attachments/assets/7039fd03-b654-48e4-86b1-7705a0436e5a" />
+<img width="1303" height="1780" alt="digrama de bloques" src="https://github.com/user-attachments/assets/4313671b-03e2-4106-b8e1-111bec69d5c9" />
 
 ## Esquemáticos de interconexión
 
-<img width="1350" height="850" alt="Diagrama de conexion" src="https://github.com/user-attachments/assets/bcacb734-1f38-4bfe-955c-479742dafdf7" />
+<img width="1150" height="600" alt="DiagramaConexion" src="https://github.com/user-attachments/assets/78c5a347-5995-4f74-9747-42f59156ad03" />
+
+## Diagrama UML
+<img width="620" height="510" alt="Diagrama UML" src="https://github.com/user-attachments/assets/6f029e1e-1781-47b7-a19a-9d1ce104ab4c" />
+
 
 
 ---
