@@ -1680,11 +1680,6 @@ setInterval(refresh, 5000);
 
 <img width="1150" height="600" alt="DiagramaConexion" src="https://github.com/user-attachments/assets/78c5a347-5995-4f74-9747-42f59156ad03" />
 
-## Diagrama UML
-<img width="620" height="510" alt="Diagrama UML" src="https://github.com/user-attachments/assets/6f029e1e-1781-47b7-a19a-9d1ce104ab4c" />
-
-
-
 ---
 
 # Referencias
