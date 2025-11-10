@@ -297,6 +297,7 @@ Un reto presentado fue compactar el prototipo del dispotsitivo IoT, haciendo má
 ## Código fuente
 
 ```cpp
+
 /*
   ESP32 – Alerta de deslizamientos (IMU, lluvia, suelo, vibración)
   ----------------------------------------------------------------------------
@@ -327,6 +328,7 @@ Un reto presentado fue compactar el prototipo del dispotsitivo IoT, haciendo má
 WiFiClient    mqttNet;                   // Transporte TCP sobre WiFi
 PubSubClient  mqttClient(mqttNet);       // Cliente MQTT
 const char*   MQTT_TOPIC_STATE = "deslizamientos/state";
+const char*   MQTT_TOPIC_SILENCE = "deslizamientos/cmd/silence"; 
 
 // Timer HW dedicado a publicación (1 Hz) -> ISR mínima: levanta flag
 hw_timer_t* mqttTimer = nullptr;
@@ -335,6 +337,41 @@ void IRAM_ATTR onMqttTimer(){ mqttFlag = true; }
 
 // ID de cliente y rutina de conexión/reintento no bloqueante
 static String mqttClientId;
+
+// Callback MQTT para comandos (NUEVO)
+void onMqttMsg(char* topic, byte* payload, unsigned int len){
+  if(strcmp(topic, MQTT_TOPIC_SILENCE)==0){
+    // Admite: "1" (segundos), "10" (seg), o JSON {"ms":10000}
+    unsigned long ms = 10000UL;
+    if(len){
+      String s; s.reserve(len);
+      for(unsigned int i=0;i<len;i++) s += (char)payload[i];
+      s.trim();
+      if(s.length()){
+        if(s[0]=='{'){ // JSON muy simple
+          int p = s.indexOf("\"ms\"");
+          if(p>=0){
+            p = s.indexOf(':', p);
+            if(p>0){
+              unsigned long tmp = (unsigned long) s.substring(p+1).toInt();
+              if(tmp>0) ms = tmp;
+            }
+          }
+        }else{
+          long sec = s.toInt();
+          if(sec>0) ms = (unsigned long)sec*1000UL;
+        }
+      }
+    }
+
+    // Activa ventana de silencio (igual que /silence)
+    silenceUntil = millis() + ms;
+    buzzerOn=false; BUZZER_OFF();
+    digitalWrite(PIN_LED_RED,LOW);
+    digitalWrite(PIN_LED_YELLOW,LOW);
+    digitalWrite(PIN_LED_GREEN,HIGH);
+  }
+}
 
 // Intenta (re)conexión rápida y atiende loop interno (no bloqueante)
 void ensureMqtt(){
@@ -349,6 +386,8 @@ void ensureMqtt(){
     } else {
       ok = mqttClient.connect(mqttClientId.c_str());
     }
+    if(ok){
+      mqttClient.subscribe(MQTT_TOPIC_SILENCE, 1);  // <-- NUEVO
     // Si falla, simplemente no bloquea; reintenta en próximas vueltas.
     (void)ok;
   }
@@ -380,7 +419,7 @@ const int PIN_LED_GREEN  = 27;
 const int PIN_BUZZER     = 14;
 
 //--- Buzzer activo-bajo -------------------------------------------------------
-#define BUZZER_ACTIVE_LOW 1
+#define BUZZER_ACTIVE_LOW 0
 inline void BUZZER_WRITE(bool on){ digitalWrite(PIN_BUZZER, BUZZER_ACTIVE_LOW ? !on : on); }
 inline void BUZZER_OFF(){ BUZZER_WRITE(false); }
 inline void BUZZER_ON(){  BUZZER_WRITE(true);  }
@@ -818,6 +857,8 @@ void setup(){
     timerAlarmWrite(mqttTimer, 1000000, true); // 1 Hz
     timerAlarmEnable(mqttTimer);
   #endif
+
+  mqttClient.setCallback(onMqttMsg);
   //====================== FIN Timer MQTT =========================//
 }
 
@@ -1010,6 +1051,7 @@ void loop(){
   server.handleClient();
   yield();
 }
+
 
 ```
 
